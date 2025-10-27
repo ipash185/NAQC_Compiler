@@ -137,26 +137,46 @@ def generate_hardware_instructions(time_series_table, initial_mapping, busiest_p
         # This will be the complete, valid map of where every qubit should end up.
         final_target_positions = {}
 
-        # 1. Determine target positions for ACTIVE qubits (from #1: Bipartite matching)
+        # 1. Determine target positions for ACTIVE qubits (MODIFIED: Look-ahead bias + Bipartite matching)
         active_qubit_targets = {}
         num_active_pairs_to_map = min(len(active_logical_pairs), len(physical_layout))
-        available_slots = random.sample(physical_layout, num_active_pairs_to_map)
+        
+        # NEW: Look-ahead to bias slot selection (next 1-2 layers)
+        # Get column index for current timestamp (assuming columns are ordered Time 1,2,... )
+        col_idx = list(time_series_table.columns).index(timestamp_name)
+        next_cols = time_series_table.columns[col_idx + 1 : col_idx + 3]  # Next 2 columns
+        slot_scores = {j: 0 for j in range(len(physical_layout))}
+        
+        for next_col in next_cols:
+            if next_col not in time_series_table.columns: continue
+            future_pairs = get_c_pairs_for_timestamp(time_series_table, next_col)
+            for j, slot in enumerate(physical_layout):
+                slot_pos_set = set(slot)  # {pos1, pos2}
+                # Score by overlap: how many future qubits' current pos match this slot
+                overlap = sum(1 for pair in future_pairs for q in pair if current_qubit_positions.get(q, (0,0)) in slot_pos_set)
+                slot_scores[j] += overlap
+        
+        # Sort slots by score descending, then sample top for available_slots (bias + random)
+        sorted_slot_indices = sorted(slot_scores, key=slot_scores.get, reverse=True)
+        biased_slots = [physical_layout[j] for j in sorted_slot_indices[:num_active_pairs_to_map]]
+        available_slots = random.sample(biased_slots, num_active_pairs_to_map)  # Keep diversity
+        
         active_pairs_to_map = active_logical_pairs[:num_active_pairs_to_map]
 
-        # Build cost matrix: rows=active_pairs_to_map (0 to num-1), cols=slots (0 to num-1)
+        # Build cost matrix (from #1)
         cost_matrix = np.zeros((num_active_pairs_to_map, num_active_pairs_to_map))
         for i, logical_pair in enumerate(active_pairs_to_map):
             q1, q2 = logical_pair
-            curr_p1 = current_qubit_positions.get(q1, (0,0))  # Default if first layer
+            curr_p1 = current_qubit_positions.get(q1, (0,0))
             curr_p2 = current_qubit_positions.get(q2, (0,0))
             for j, phys_slot in enumerate(available_slots):
                 p1, p2 = phys_slot
                 cost_matrix[i, j] = euclid_dist(curr_p1, p1) + euclid_dist(curr_p2, p2)
 
-        # Solve assignment
+        # Solve assignment (from #1)
         row_ind, col_ind = linear_sum_assignment(cost_matrix)
 
-        # Assign based on matching
+        # Assign based on matching (from #1)
         for i, j in zip(row_ind, col_ind):
             logical_pair = active_pairs_to_map[i]
             phys_slot = available_slots[j]
@@ -182,7 +202,7 @@ def generate_hardware_instructions(time_series_table, initial_mapping, busiest_p
         else:
             instructions_for_this_step.append("[SHUTTLING]")
             
-            # 2. Handle IDLE qubits: find who is displaced and who can stay.
+            # 2. Handle IDLE qubits: find who is displaced and who can stay. (from #2)
             idle_qubits = set(range(num_qubits)) - set(active_qubit_targets.keys())
             evicted_qubits = set()
             
@@ -191,20 +211,16 @@ def generate_hardware_instructions(time_series_table, initial_mapping, busiest_p
                 if current_pos in active_qubit_targets.values():
                     evicted_qubits.add(q)
                 else:
-                    # This spot is safe, the idle qubit stays put.
                     final_target_positions[q] = current_pos
             
-            # 3. Find new homes for the evicted idle qubits (MODIFIED: Greedy closest parking)
-            # FIXED: Guard against empty evicted_qubits
+            # 3. Find new homes for the evicted idle qubits (from #2: Greedy closest parking)
             if evicted_qubits:
                 all_grid_pos = set((r, c) for r in range(R) for c in range(C))
-                # Parking spots are anywhere on the grid that is NOT a final destination for another qubit.
                 available_parking_spots = list(all_grid_pos - set(final_target_positions.values()))
                 
                 if len(available_parking_spots) < len(evicted_qubits):
                     instructions_for_this_step.append("  ERROR: Not enough free space to move evicted idle qubits!")
                 else:
-                    # NEW: Sort spots by min dist to any evicted qubit's current pos (greedy closest)
                     def dist_to_closest_evicted(spot):
                         min_d = min(euclid_dist(current_qubit_positions[q], spot) for q in evicted_qubits)
                         return min_d
@@ -212,16 +228,12 @@ def generate_hardware_instructions(time_series_table, initial_mapping, busiest_p
                     available_parking_spots.sort(key=dist_to_closest_evicted)
                     chosen_parking_spots = available_parking_spots[:len(evicted_qubits)]
                     
-                    # Assign in order of evicted qubits (could sort evicts by dist too, but simple for now)
-                    evicted_list = sorted(evicted_qubits)  # Arbitrary sort; could optimize further
+                    evicted_list = sorted(evicted_qubits)
                     for i, qubit in enumerate(evicted_list):
                         final_target_positions[qubit] = chosen_parking_spots[i]
                         instructions_for_this_step.append(f"  PARK evicted qubit {qubit} at closest position {chosen_parking_spots[i]}")
-            else:
-                # No evictions: nothing to park
-                pass
 
-            # 4. Now that we have a valid final_target_positions map, generate shuttle moves.
+            # 4. Generate shuttle moves (unchanged)
             shuttle_instructions = generate_safe_shuttle_instructions(current_qubit_positions, final_target_positions, R, C)
             if not shuttle_instructions: instructions_for_this_step.append("  No shuttling required.")
             else: instructions_for_this_step.extend(shuttle_instructions)

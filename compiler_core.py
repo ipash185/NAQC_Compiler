@@ -122,7 +122,7 @@ def generate_safe_shuttle_instructions(current_positions, target_positions, R, C
 
 # --- MODIFIED MAIN FUNCTION (generate_hardware_instructions) ---
 # Changes: Added physical_layout arg; replaced random assignment with bipartite matching.
-def generate_hardware_instructions(time_series_table, initial_mapping, busiest_pairs, num_qubits, R, C, physical_layout):  # <-- NEW: Added physical_layout arg
+def generate_hardware_instructions(time_series_table, initial_mapping, busiest_pairs, num_qubits, R, C, physical_layout):
     hardware_instructions = []
     current_qubit_positions = {}
     is_first_placement = True
@@ -137,11 +137,11 @@ def generate_hardware_instructions(time_series_table, initial_mapping, busiest_p
         # This will be the complete, valid map of where every qubit should end up.
         final_target_positions = {}
 
-        # 1. Determine target positions for ACTIVE qubits (MODIFIED: Bipartite matching)
+        # 1. Determine target positions for ACTIVE qubits (from #1: Bipartite matching)
         active_qubit_targets = {}
-        num_active_pairs_to_map = min(len(active_logical_pairs), len(physical_layout))  # <-- NEW: Limit to available slots
-        available_slots = random.sample(physical_layout, num_active_pairs_to_map)  # <-- NEW: Random sample for diversity
-        active_pairs_to_map = active_logical_pairs[:num_active_pairs_to_map]  # <-- NEW: Subset of pairs to map
+        num_active_pairs_to_map = min(len(active_logical_pairs), len(physical_layout))
+        available_slots = random.sample(physical_layout, num_active_pairs_to_map)
+        active_pairs_to_map = active_logical_pairs[:num_active_pairs_to_map]
 
         # Build cost matrix: rows=active_pairs_to_map (0 to num-1), cols=slots (0 to num-1)
         cost_matrix = np.zeros((num_active_pairs_to_map, num_active_pairs_to_map))
@@ -194,17 +194,32 @@ def generate_hardware_instructions(time_series_table, initial_mapping, busiest_p
                     # This spot is safe, the idle qubit stays put.
                     final_target_positions[q] = current_pos
             
-            # 3. Find new homes for the evicted idle qubits
-            all_grid_pos = set((r, c) for r in range(R) for c in range(C))
-            # Parking spots are anywhere on the grid that is NOT a final destination for another qubit.
-            available_parking_spots = list(all_grid_pos - set(final_target_positions.values()))
-            
-            if len(available_parking_spots) < len(evicted_qubits):
-                instructions_for_this_step.append("  ERROR: Not enough free space to move evicted idle qubits!")
+            # 3. Find new homes for the evicted idle qubits (MODIFIED: Greedy closest parking)
+            # FIXED: Guard against empty evicted_qubits
+            if evicted_qubits:
+                all_grid_pos = set((r, c) for r in range(R) for c in range(C))
+                # Parking spots are anywhere on the grid that is NOT a final destination for another qubit.
+                available_parking_spots = list(all_grid_pos - set(final_target_positions.values()))
+                
+                if len(available_parking_spots) < len(evicted_qubits):
+                    instructions_for_this_step.append("  ERROR: Not enough free space to move evicted idle qubits!")
+                else:
+                    # NEW: Sort spots by min dist to any evicted qubit's current pos (greedy closest)
+                    def dist_to_closest_evicted(spot):
+                        min_d = min(euclid_dist(current_qubit_positions[q], spot) for q in evicted_qubits)
+                        return min_d
+                    
+                    available_parking_spots.sort(key=dist_to_closest_evicted)
+                    chosen_parking_spots = available_parking_spots[:len(evicted_qubits)]
+                    
+                    # Assign in order of evicted qubits (could sort evicts by dist too, but simple for now)
+                    evicted_list = sorted(evicted_qubits)  # Arbitrary sort; could optimize further
+                    for i, qubit in enumerate(evicted_list):
+                        final_target_positions[qubit] = chosen_parking_spots[i]
+                        instructions_for_this_step.append(f"  PARK evicted qubit {qubit} at closest position {chosen_parking_spots[i]}")
             else:
-                chosen_parking_spots = random.sample(available_parking_spots, len(evicted_qubits))
-                for i, qubit in enumerate(evicted_qubits):
-                    final_target_positions[qubit] = chosen_parking_spots[i]
+                # No evictions: nothing to park
+                pass
 
             # 4. Now that we have a valid final_target_positions map, generate shuttle moves.
             shuttle_instructions = generate_safe_shuttle_instructions(current_qubit_positions, final_target_positions, R, C)

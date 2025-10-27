@@ -145,7 +145,8 @@ def run_benchmark(qasm_file_path, R, C, r_int, r_blk):
     busiest_timestamp, busiest_pairs = find_busiest_timestamp(time_series)
     max_parallel, physical_layout = sample_max_parallel(R, C, r_int, r_blk, m=100)
     canonical_mapping = create_initial_mapping(busiest_pairs, physical_layout)
-    final_instructions = generate_hardware_instructions(time_series, canonical_mapping, busiest_pairs, num_qubits, R, C)
+    # <-- FIX: Add physical_layout as the last argument
+    final_instructions = generate_hardware_instructions(time_series, canonical_mapping, busiest_pairs, num_qubits, R, C, physical_layout)
     end_time = time.time()
     os.remove("temp_preprocessed.qasm")
 

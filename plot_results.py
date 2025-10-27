@@ -34,7 +34,7 @@ def plot_results(results_df):
     plt.show()
 
 if __name__ == '__main__':
-    results_file = "compiler_results.csv"
+    results_file = "compiler_results_upgraded.csv"
     if os.path.exists(results_file):
         print(f"Loading results from {results_file}...")
         df = pd.read_csv(results_file)

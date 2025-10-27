@@ -5,9 +5,10 @@ from itertools import combinations
 import os
 import random
 import math
-from qiskit.quantum_info import Statevector, state_fidelity # <-- state_fidelity is new
-import re # <-- This is new
+from qiskit.quantum_info import Statevector, state_fidelity  # <-- state_fidelity is new
+import re  # <-- This is new
 import numpy as np
+from scipy.optimize import linear_sum_assignment  # <-- NEW: For bipartite matching
 
 
 # --- All helper functions (analyze_qasm_file, sample_max_parallel, etc.) ---
@@ -119,8 +120,9 @@ def generate_safe_shuttle_instructions(current_positions, target_positions, R, C
     return instructions
 
 
-# --- REVISED MAIN FUNCTION ---
-def generate_hardware_instructions(time_series_table, initial_mapping, busiest_pairs, num_qubits, R, C):
+# --- MODIFIED MAIN FUNCTION (generate_hardware_instructions) ---
+# Changes: Added physical_layout arg; replaced random assignment with bipartite matching.
+def generate_hardware_instructions(time_series_table, initial_mapping, busiest_pairs, num_qubits, R, C, physical_layout):  # <-- NEW: Added physical_layout arg
     hardware_instructions = []
     current_qubit_positions = {}
     is_first_placement = True
@@ -135,15 +137,31 @@ def generate_hardware_instructions(time_series_table, initial_mapping, busiest_p
         # This will be the complete, valid map of where every qubit should end up.
         final_target_positions = {}
 
-        # 1. Determine target positions for ACTIVE qubits
+        # 1. Determine target positions for ACTIVE qubits (MODIFIED: Bipartite matching)
         active_qubit_targets = {}
-        num_pairs_to_map = min(len(active_logical_pairs), len(busiest_pairs))
-        available_busiest_slots = random.sample(busiest_pairs, num_pairs_to_map)
-        for i in range(num_pairs_to_map):
-            logical_pair = active_logical_pairs[i]
-            physical_slot = initial_mapping[available_busiest_slots[i]]
-            active_qubit_targets[logical_pair[0]] = physical_slot[0]
-            active_qubit_targets[logical_pair[1]] = physical_slot[1]
+        num_active_pairs_to_map = min(len(active_logical_pairs), len(physical_layout))  # <-- NEW: Limit to available slots
+        available_slots = random.sample(physical_layout, num_active_pairs_to_map)  # <-- NEW: Random sample for diversity
+        active_pairs_to_map = active_logical_pairs[:num_active_pairs_to_map]  # <-- NEW: Subset of pairs to map
+
+        # Build cost matrix: rows=active_pairs_to_map (0 to num-1), cols=slots (0 to num-1)
+        cost_matrix = np.zeros((num_active_pairs_to_map, num_active_pairs_to_map))
+        for i, logical_pair in enumerate(active_pairs_to_map):
+            q1, q2 = logical_pair
+            curr_p1 = current_qubit_positions.get(q1, (0,0))  # Default if first layer
+            curr_p2 = current_qubit_positions.get(q2, (0,0))
+            for j, phys_slot in enumerate(available_slots):
+                p1, p2 = phys_slot
+                cost_matrix[i, j] = euclid_dist(curr_p1, p1) + euclid_dist(curr_p2, p2)
+
+        # Solve assignment
+        row_ind, col_ind = linear_sum_assignment(cost_matrix)
+
+        # Assign based on matching
+        for i, j in zip(row_ind, col_ind):
+            logical_pair = active_pairs_to_map[i]
+            phys_slot = available_slots[j]
+            active_qubit_targets[logical_pair[0]] = phys_slot[0]
+            active_qubit_targets[logical_pair[1]] = phys_slot[1]
         
         final_target_positions.update(active_qubit_targets)
 
@@ -223,7 +241,8 @@ if __name__ == '__main__':
         max_parallel, physical_layout = sample_max_parallel(R, C, r_int, r_blk)
         canonical_mapping = create_initial_mapping(busiest_pairs, physical_layout)
         print("\nCanonical Mapping:"); print(canonical_mapping)
-        final_instructions = generate_hardware_instructions(time_series_table, canonical_mapping, busiest_pairs, num_qubits, R, C)
+        # <-- MODIFIED: Pass physical_layout to function
+        final_instructions = generate_hardware_instructions(time_series_table, canonical_mapping, busiest_pairs, num_qubits, R, C, physical_layout)
         for instruction_set in final_instructions:
             print("\n" + instruction_set)
         

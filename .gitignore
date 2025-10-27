@@ -11,3 +11,5 @@ share/
 *.cfg
 *.naps
 *.png
+*.html
+*.xlsx

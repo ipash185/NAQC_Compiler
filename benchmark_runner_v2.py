@@ -78,12 +78,14 @@ def run_benchmark(qasm_file_path, R, C, r_int, r_blk):
     if time_series is None or time_series.empty: 
         os.remove("temp_preprocessed.qasm"); return None
     busiest_timestamp, busiest_pairs = find_busiest_timestamp(time_series)
+    
+    # Generate single optimized layout
     max_parallel, physical_layout = sample_max_parallel(R, C, r_int, r_blk, m=100)
+    
     canonical_mapping = create_initial_mapping(busiest_pairs, physical_layout)
     
-    # --- THIS IS THE CRITICAL FIX ---
-    # The 'physical_layout' must be passed to the upgraded function for the lookahead to work.
-    final_instructions = generate_hardware_instructions(time_series, canonical_mapping, busiest_pairs, num_qubits, R, C, physical_layout)
+    # Pass layout and blockade radius to compiler
+    final_instructions = generate_hardware_instructions(time_series, canonical_mapping, busiest_pairs, num_qubits, R, C, physical_layout, r_blk)
     
     end_time = time.time()
     os.remove("temp_preprocessed.qasm")
@@ -94,6 +96,7 @@ def run_benchmark(qasm_file_path, R, C, r_int, r_blk):
         "Num CZ Gates": transpiled_circuit.count_ops().get('cz', 0),
         **das_metrics,
         "Elapsed Time (s)": end_time - start_time,
+        "instructions": final_instructions  # Save for visualization
     }
     return all_stats
 
@@ -101,12 +104,24 @@ def main_experiment(circuit_folder_path):
     if not os.path.isdir(circuit_folder_path):
         print(f"Error: Directory '{circuit_folder_path}' not found."); return
     results = []
-    R, C, r_int, r_blk = 15, 15, 1.5, 2.5
+    R, C, r_int, r_blk = 15, 15, 2, 4
+    
+    # Create instructions output directory
+    instructions_dir = "instruction_logs"
+    os.makedirs(instructions_dir, exist_ok=True)
+    
     for filename in sorted(os.listdir(circuit_folder_path)):
         if filename.endswith(".qasm"):
             qasm_path = os.path.join(circuit_folder_path, filename)
             stats = run_benchmark(qasm_path, R, C, r_int, r_blk)
-            if stats: results.append(stats)
+            if stats:
+                # Save hardware instructions for this circuit
+                if 'instructions' in stats:
+                    circuit_name = os.path.splitext(filename)[0]
+                    instruction_file = os.path.join(instructions_dir, f"{circuit_name}_instructions.txt")
+                    with open(instruction_file, "w") as f:
+                        f.write("\n".join(stats['instructions']))
+                results.append(stats)
     if not results: print("No valid .qasm files processed."); return
     df = pd.DataFrame(results)
     report_columns = [
@@ -116,13 +131,14 @@ def main_experiment(circuit_folder_path):
         "Total_T (us)", "Idle Time (us)"
     ]
     df["Num Partitions"] = df["Num Gate Cycles"]
+    
+    # Remove instructions column before saving CSV
     df = df[report_columns]
-    # print("\n\n--- FINAL BENCHMARK RESULTS (UPGRADED ALGORITHM) ---")
-    # print(df.to_string())
-    df.to_csv("tetris_compiler_results_final2.csv", index=False)
-    print("\nResults saved to tetris_compiler_results_final2.csv")
+    df.to_csv("qft_compiler_results_newparam_right_filled_dynamic_layout_rft_hungarian.csv", index=False)
+    print(f"\n✓ Results saved to qft_compiler_results_newparam_right_filled_dynamic_layout_rft_hungarian.csv")
+    print(f"✓ Hardware instructions for {len(results)} circuits saved to '{instructions_dir}/' directory")
 
 if __name__ == '__main__':
-    # user_qasm_folder = "../dasatom/DasAtom-main/Data/qiskit-bench/qft/qft_small"
-    user_qasm_folder = "../dasatom/DasAtom-main/Data/Q_Tetris"
+    user_qasm_folder = "../dasatom/DasAtom-main/Data/qiskit-bench/qft/qft_small"
+    # user_qasm_folder = "../dasatom/DasAtom-main/Data/Q_Tetris"
     main_experiment(user_qasm_folder)

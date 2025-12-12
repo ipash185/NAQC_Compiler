@@ -43,21 +43,28 @@ def analyze_qasm_file(qasm_file_path: str):
 def euclid_dist(p1, p2): return math.sqrt((p1[0] - p2[0])**2 + (p1[1] - p2[1])**2)
 
 def sample_max_parallel(R, C, r_int, r_blk, m=1000):
-    # print(f"Packing max pair slots with m={m} trials...")
-    random.seed(42) # Ensure determinism for this part
+    """
+    Generates a single optimized layout using random sampling.
+    Returns the best configuration found.
+    """
+    random.seed(42) # Ensure determinism
+    
     best_num, best_slots = 0, []
     for _ in range(m):
         occupied_pos, current_slots = set(), []
-        all_starts = [(r, c) for r in range(R) for c in range(C)]; random.shuffle(all_starts)
+        all_starts = [(r, c) for r in range(R) for c in range(C)]
+        random.shuffle(all_starts)
         for p1 in all_starts:
             if p1 in occupied_pos: continue
-            candidates_p2 = [p for p in [(p1[0]+dr, p1[1]+dc) for dr in [-1,0,1] for dc in [-1,0,1] if not (dr==0 and dc==0)] if 0<=p[0]<R and 0<=p[1]<C and euclid_dist(p1,p)<=r_int and p not in occupied_pos]
+            candidates_p2 = [p for p in [(p1[0]+dr, p1[1]+dc) for dr in [-1,0,1] for dc in [-1,0,1] if not (dr==0 and dc==0)] 
+                            if 0<=p[0]<R and 0<=p[1]<C and euclid_dist(p1,p)<=r_int and p not in occupied_pos]
             if not candidates_p2: continue
             p2 = random.choice(candidates_p2)
             if not any(euclid_dist(p, op) < r_blk for p in [p1,p2] for op in occupied_pos):
                 current_slots.append([p1, p2]); occupied_pos.add(p1); occupied_pos.add(p2)
-        if len(current_slots) > best_num: best_num, best_slots = len(current_slots), current_slots.copy()
-    # print(f"Max parallel slots: {best_num} (best config: {best_slots})")
+        if len(current_slots) > best_num: 
+            best_num, best_slots = len(current_slots), current_slots.copy()
+    
     return best_num, best_slots
 
 def find_busiest_timestamp(time_series_table):
@@ -72,6 +79,79 @@ def create_initial_mapping(busiest_timestamp_pairs, physical_layout):
 def get_c_pairs_for_timestamp(time_series_table, timestamp_name):
     if timestamp_name not in time_series_table.columns: return []
     return [tuple(map(int, i.strip('()').split(','))) for i, v in time_series_table[timestamp_name].items() if v == 'C']
+
+def is_slot_compatible(slot_A, slot_B, r_blk):
+    """
+    Checks if two slots (edges) can be active simultaneously without violating r_blk.
+    slot_A = (p1, p2), slot_B = (p3, p4)
+    """
+    p1, p2 = slot_A
+    p3, p4 = slot_B
+    
+    # Check all 4 cross-distances
+    if euclid_dist(p1, p3) < r_blk: return False
+    if euclid_dist(p1, p4) < r_blk: return False
+    if euclid_dist(p2, p3) < r_blk: return False
+    if euclid_dist(p2, p4) < r_blk: return False
+    return True
+
+def build_right_filled_table(time_series_table, num_qubits):
+    """
+    Builds the Right-Filled Table that propagates future 'C' (Close) events backwards.
+    Returns: {timestamp: {(q1, q2): ('C', distance) or None}}
+    
+    The table tells each qubit pair:
+    - If they have a future gate at distance D: ('C', D)
+    - If no future interaction: None
+    """
+    qubit_pairs = list(time_series_table.index)
+    timestamps = list(time_series_table.columns)
+    
+    # Create right-filled table
+    filled_table = {}
+    
+    for pair_str in qubit_pairs:
+        # Parse pair string "(q1, q2)"
+        q1, q2 = tuple(map(int, pair_str.strip('()').split(',')))
+        
+        last_event = None  # ('C', original_position)
+        
+        # Iterate backwards
+        for i in range(len(timestamps) - 1, -1, -1):
+            ts = timestamps[i]
+            val = time_series_table.at[pair_str, ts]
+            
+            if val == 'C':
+                # Found a gate at this timestamp
+                last_event = (i, 'C')  # Store position and type
+                if ts not in filled_table:
+                    filled_table[ts] = {}
+                filled_table[ts][(q1, q2)] = ('C', 0)  # Distance 0 at the gate itself
+            elif val == '0' and last_event:
+                # Propagate the future event backwards
+                event_pos, event_type = last_event
+                distance = event_pos - i
+                if ts not in filled_table:
+                    filled_table[ts] = {}
+                filled_table[ts][(q1, q2)] = (event_type, distance)
+            else:
+                if ts not in filled_table:
+                    filled_table[ts] = {}
+                filled_table[ts][(q1, q2)] = None
+    
+    # Build per-qubit view: {timestamp: {qubit: [(partner, distance), ...]}}
+    qubit_view = {}
+    for ts in timestamps:
+        qubit_view[ts] = {q: [] for q in range(num_qubits)}
+        
+        if ts in filled_table:
+            for (q1, q2), info in filled_table[ts].items():
+                if info and info[0] == 'C':  # Only care about 'Close' events
+                    _, distance = info
+                    qubit_view[ts][q1].append((q2, distance))
+                    qubit_view[ts][q2].append((q1, distance))
+    
+    return qubit_view
 
 def generate_safe_shuttle_instructions(current_positions, target_positions, R, C):
     # This routing logic is unchanged
@@ -100,14 +180,27 @@ def generate_safe_shuttle_instructions(current_positions, target_positions, R, C
 
 
 # --- THIS IS THE FULLY UPGRADED, STATE-OF-THE-ART COMPILER LOGIC ---
-def generate_hardware_instructions(time_series_table, canonical_mapping, busiest_pairs, num_qubits, R, C, physical_layout):
+def generate_hardware_instructions(time_series_table, canonical_mapping, busiest_pairs, num_qubits, R, C, physical_layout, r_blk):
+    """
+    Dynamic Active-First Strategy:
+    - Tries to keep adjacent pairs in place if blockade-compatible
+    - Falls back to static layout for pairs that need movement
+    - Has full-revert fallback if dynamic slots block the grid
+    """
     hardware_instructions = []
     current_qubit_positions = {}
     is_first_placement = True
+    
+    # Pre-compute right-filled table for smart idle parking
+    right_filled_table = build_right_filled_table(time_series_table, num_qubits)
 
     for timestamp_name in time_series_table.columns:
         instructions_for_this_step = [f"--- Processing {timestamp_name} ---"]
         active_logical_pairs = get_c_pairs_for_timestamp(time_series_table, timestamp_name)
+        
+        # Get right-filled info for this timestamp
+        current_future_partners = right_filled_table.get(timestamp_name, {})
+
         if not active_logical_pairs:
             instructions_for_this_step.append("No two-qubit 'C' gates in this timestamp. Skipping.")
             hardware_instructions.append("\n".join(instructions_for_this_step)); continue
@@ -115,65 +208,128 @@ def generate_hardware_instructions(time_series_table, canonical_mapping, busiest
         final_target_positions = {}
         active_qubit_targets = {}
         
-        num_active_pairs_to_map = min(len(active_logical_pairs), len(physical_layout))
-        active_pairs_to_map = active_logical_pairs[:num_active_pairs_to_map]
+        num_active_pairs_to_map = len(active_logical_pairs)
+        active_pairs_to_map = active_logical_pairs
 
-        # --- TIER 2 UPGRADE: Cost-Aware Lookahead ---
-        slot_scores = {j: 0 for j in range(len(physical_layout))}
-        if not is_first_placement:
-            col_idx = list(time_series_table.columns).index(timestamp_name)
-            lookahead_depth = 3
-            weights = [1.0, 0.5, 0.25] # Give more weight to more immediate future layers
-
-            for i in range(lookahead_depth):
-                if col_idx + 1 + i >= len(time_series_table.columns): break
-                next_col = time_series_table.columns[col_idx + 1 + i]
-                future_pairs = get_c_pairs_for_timestamp(time_series_table, next_col)
-
-                for j, slot in enumerate(physical_layout):
-                    s1, s2 = slot
-                    # Score is higher for slots that are CHEAPER to move future gates into
-                    for q_pair in future_pairs:
-                        qA, qB = q_pair
-                        posA = current_qubit_positions.get(qA, (R/2, C/2)) # Default to center if not placed
-                        posB = current_qubit_positions.get(qB, (R/2, C/2))
-                        
-                        cost = min(euclid_dist(posA, s1) + euclid_dist(posB, s2), 
-                                   euclid_dist(posA, s2) + euclid_dist(posB, s1))
-                        
-                        # Add inverse cost (higher score for lower cost)
-                        score = 1 / (cost + 0.1) 
-                        slot_scores[j] += weights[i] * score
+        # --- PHASE 1: WISHLIST GENERATION (Check if pairs are already adjacent) ---
+        wishlist_slots = []  # (pair_index, slot_coords)
+        pairs_needing_movement = []
         
-        sorted_slot_indices = sorted(slot_scores, key=slot_scores.get, reverse=True)
-        candidate_slots = [physical_layout[i] for i in sorted_slot_indices[:num_active_pairs_to_map]]
+        for i, (q1, q2) in enumerate(active_pairs_to_map):
+            p1 = current_qubit_positions.get(q1)
+            p2 = current_qubit_positions.get(q2)
+            
+            is_adjacent = False
+            if p1 and p2:
+                dist = euclid_dist(p1, p2)
+                if abs(dist - 1.0) < 1e-6:  # Already adjacent
+                    is_adjacent = True
+                    wishlist_slots.append((i, (p1, p2)))
+            
+            if not is_adjacent:
+                pairs_needing_movement.append(i)
 
-        # --- TIER 1 UPGRADE: Intelligent Assignment (Hungarian Algorithm) ---
-        cost_matrix = np.zeros((num_active_pairs_to_map, num_active_pairs_to_map))
-        for i, logical_pair in enumerate(active_pairs_to_map):
-            q1, q2 = logical_pair
-            curr_p1 = current_qubit_positions.get(q1, (R/2, C/2))
-            curr_p2 = current_qubit_positions.get(q2, (R/2, C/2))
-            for j, phys_slot in enumerate(candidate_slots):
-                s1, s2 = phys_slot
-                cost1 = euclid_dist(curr_p1, s1) + euclid_dist(curr_p2, s2)
-                cost2 = euclid_dist(curr_p1, s2) + euclid_dist(curr_p2, s1)
-                cost_matrix[i, j] = min(cost1, cost2)
-
-        row_ind, col_ind = linear_sum_assignment(cost_matrix)
-
-        for i, j in zip(row_ind, col_ind):
-            logical_pair = active_pairs_to_map[i]
-            phys_slot = candidate_slots[j]
-            # Check which orientation is cheaper for the final assignment
-            q1, q2 = logical_pair
-            curr_p1 = current_qubit_positions.get(q1, (R/2, C/2))
-            curr_p2 = current_qubit_positions.get(q2, (R/2, C/2))
-            s1, s2 = phys_slot
-            if euclid_dist(curr_p1, s1) + euclid_dist(curr_p2, s2) < euclid_dist(curr_p1, s2) + euclid_dist(curr_p2, s1):
-                active_qubit_targets[q1], active_qubit_targets[q2] = s1, s2
+        # --- PHASE 2: GREEDY VALIDATION (Check blockade compatibility) ---
+        accepted_dynamic_slots = []  # List of slot coords
+        accepted_pair_indices = set()
+        
+        for idx, slot in wishlist_slots:
+            is_compatible = True
+            for existing_slot in accepted_dynamic_slots:
+                if not is_slot_compatible(slot, existing_slot, r_blk):
+                    is_compatible = False
+                    break
+            
+            if is_compatible:
+                accepted_dynamic_slots.append(slot)
+                accepted_pair_indices.add(idx)
             else:
-                active_qubit_targets[q1], active_qubit_targets[q2] = s2, s1
+                pairs_needing_movement.append(idx)
+
+        # --- PHASE 3: FILLING THE GAPS (Hybrid with Static Layout) ---
+        compatible_static_slots = []
+        if pairs_needing_movement:
+            # Filter static layout for compatibility with accepted dynamic slots
+            for static_slot in physical_layout:
+                is_compatible = True
+                for dyn_slot in accepted_dynamic_slots:
+                    if not is_slot_compatible(tuple(static_slot), dyn_slot, r_blk):
+                        is_compatible = False
+                        break
+                if is_compatible:
+                    compatible_static_slots.append(static_slot)
+            
+            # --- FALLBACK TRIGGER ---
+            if len(compatible_static_slots) < len(pairs_needing_movement):
+                # Dynamic slots blocked the grid. Revert to full static layout.
+                accepted_dynamic_slots = []
+                accepted_pair_indices = set()
+                pairs_needing_movement = list(range(num_active_pairs_to_map))
+                compatible_static_slots = physical_layout
+
+        # --- PHASE 4: ASSIGNMENT ---
+        # A. Assign accepted dynamic pairs (stay put)
+        for idx in accepted_pair_indices:
+            q1, q2 = active_pairs_to_map[idx]
+            active_qubit_targets[q1] = current_qubit_positions[q1]
+            active_qubit_targets[q2] = current_qubit_positions[q2]
+            
+        # B. Assign movers (Hungarian)
+        if pairs_needing_movement:
+            movers = [active_pairs_to_map[i] for i in pairs_needing_movement]
+            
+            # Calculate CoM for movers
+            mover_qubits = [q for pair in movers for q in pair]
+            if mover_qubits and current_qubit_positions:
+                avg_r = sum(current_qubit_positions.get(q, (R/2, C/2))[0] for q in mover_qubits) / len(mover_qubits)
+                avg_c = sum(current_qubit_positions.get(q, (R/2, C/2))[1] for q in mover_qubits) / len(mover_qubits)
+                center_of_mass = (avg_r, avg_c)
+            else:
+                center_of_mass = (R/2, C/2)
+            
+            # Sort and select candidate slots
+            candidate_slots = sorted(compatible_static_slots, key=lambda s: 
+                euclid_dist(s[0], center_of_mass) + euclid_dist(s[1], center_of_mass)
+            )[:len(movers)]
+            
+            # Build cost matrix
+            cost_matrix = np.zeros((len(movers), len(candidate_slots)))
+            for i, (q1, q2) in enumerate(movers):
+                curr_p1 = current_qubit_positions.get(q1, (R/2, C/2))
+                curr_p2 = current_qubit_positions.get(q2, (R/2, C/2))
+                
+                for j, phys_slot in enumerate(candidate_slots):
+                    s1, s2 = phys_slot
+                    cost_A = euclid_dist(curr_p1, s1) + euclid_dist(curr_p2, s2)
+                    cost_B = euclid_dist(curr_p1, s2) + euclid_dist(curr_p2, s1)
+                    cost_matrix[i, j] = min(cost_A, cost_B)
+            
+            # Solve Hungarian
+            row_ind, col_ind = linear_sum_assignment(cost_matrix)
+            
+            for r, c in zip(row_ind, col_ind):
+                q1, q2 = movers[r]
+                s1, s2 = candidate_slots[c]
+                
+                curr_p1 = current_qubit_positions.get(q1, (R/2, C/2))
+                curr_p2 = current_qubit_positions.get(q2, (R/2, C/2))
+                
+                dist_A = euclid_dist(curr_p1, s1) + euclid_dist(curr_p2, s2)
+                dist_B = euclid_dist(curr_p1, s2) + euclid_dist(curr_p2, s1)
+                
+                if dist_A < dist_B:
+                    active_qubit_targets[q1], active_qubit_targets[q2] = tuple(s1) if isinstance(s1, list) else s1, tuple(s2) if isinstance(s2, list) else s2
+                else:
+                    active_qubit_targets[q1], active_qubit_targets[q2] = tuple(s2) if isinstance(s2, list) else s2, tuple(s1) if isinstance(s1, list) else s1
+        else:
+            # Need center_of_mass for idle placement even if no movers
+            active_qubits = [q for pair in active_pairs_to_map for q in pair]
+            if active_qubits and current_qubit_positions:
+                avg_r = sum(current_qubit_positions.get(q, (R/2, C/2))[0] for q in active_qubits) / len(active_qubits)
+                avg_c = sum(current_qubit_positions.get(q, (R/2, C/2))[1] for q in active_qubits) / len(active_qubits)
+                center_of_mass = (avg_r, avg_c)
+            else:
+                center_of_mass = (R/2, C/2)
         
         final_target_positions.update(active_qubit_targets)
 
@@ -185,11 +341,35 @@ def generate_hardware_instructions(time_series_table, canonical_mapping, busiest
             
             idle_qubits = set(range(num_qubits)) - set(final_target_positions.keys())
             available_positions = list(set((r, c) for r in range(R) for c in range(C)) - set(final_target_positions.values()))
-            # For first placement, random assignment of idle qubits is fine
-            chosen_idle_positions = random.sample(available_positions, len(idle_qubits))
-            for i, qubit in enumerate(idle_qubits):
-                final_target_positions[qubit] = chosen_idle_positions[i]
-                instructions_for_this_step.append(f"  PLACE idle qubit {qubit} at position {chosen_idle_positions[i]}")
+            
+            # Smart idle placement using right-filled table
+            for qubit in idle_qubits:
+                if not available_positions:
+                    break
+                
+                # Find this qubit's nearest future partners
+                future_partners = current_future_partners.get(qubit, [])
+                
+                if future_partners:
+                    # Sort by distance (closest first)
+                    future_partners = sorted(future_partners, key=lambda x: x[1])
+                    partner, dist = future_partners[0]
+                    
+                    # If partner already placed, drift towards them (but not aggressively)
+                    if partner in final_target_positions and dist <= 3:
+                        partner_pos = final_target_positions[partner]
+                        # Find available spot closest to partner (attraction)
+                        best_pos = min(available_positions, key=lambda p: euclid_dist(p, partner_pos))
+                    else:
+                        # Default: stay near center of mass
+                        best_pos = min(available_positions, key=lambda p: euclid_dist(p, center_of_mass))
+                else:
+                    # No future partner info, use center of mass
+                    best_pos = min(available_positions, key=lambda p: euclid_dist(p, center_of_mass))
+                
+                final_target_positions[qubit] = best_pos
+                available_positions.remove(best_pos)
+                instructions_for_this_step.append(f"  PLACE idle qubit {qubit} at position {best_pos}")
             
             is_first_placement = False
         else:
@@ -202,7 +382,7 @@ def generate_hardware_instructions(time_series_table, canonical_mapping, busiest
                 if current_pos in active_qubit_targets.values(): evicted_qubits.add(q)
                 else: final_target_positions[q] = current_pos
             
-            # --- UPGRADE: Optimal Parking for Idle Qubits ---
+            # --- Park evicted qubits (Smart parking using right-filled table) ---
             if evicted_qubits:
                 all_grid_pos = set((r, c) for r in range(R) for c in range(C))
                 available_parking_spots = list(all_grid_pos - set(final_target_positions.values()))
@@ -211,11 +391,36 @@ def generate_hardware_instructions(time_series_table, canonical_mapping, busiest
                     instructions_for_this_step.append("  ERROR: Not enough free space for evicted qubits!")
                 else:
                     evicted_list = list(evicted_qubits)
-                    # For simplicity, if we have enough spots, we find the best one for each
-                    # A full bipartite matching here is possible but adds complexity
                     for qubit in evicted_list:
                         if not available_parking_spots: break
-                        best_spot = min(available_parking_spots, key=lambda spot: euclid_dist(current_qubit_positions[qubit], spot))
+                        
+                        # Check if this qubit has near-future partners
+                        future_partners = current_future_partners.get(qubit, [])
+                        
+                        if future_partners:
+                            # Sort by distance
+                            future_partners = sorted(future_partners, key=lambda x: x[1])
+                            partner, dist = future_partners[0]
+                            
+                            # Only drift towards partner if it's very near future (dist <= 2)
+                            if partner in final_target_positions and dist <= 2:
+                                partner_pos = final_target_positions[partner]
+                                # Weighted cost: stay near current + slight drift to partner
+                                best_spot = min(available_parking_spots, key=lambda spot: 
+                                    euclid_dist(current_qubit_positions[qubit], spot) + 
+                                    euclid_dist(spot, partner_pos)
+                                )
+                            else:
+                                # Too far future, just park nearby
+                                best_spot = min(available_parking_spots, key=lambda spot: 
+                                    euclid_dist(current_qubit_positions[qubit], spot)
+                                )
+                        else:
+                            # No future info, park nearby
+                            best_spot = min(available_parking_spots, key=lambda spot: 
+                                euclid_dist(current_qubit_positions[qubit], spot)
+                            )
+                        
                         final_target_positions[qubit] = best_spot
                         available_parking_spots.remove(best_spot)
 

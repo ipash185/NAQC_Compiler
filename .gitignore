@@ -13,3 +13,7 @@ share/
 *.png
 *.html
 *.xlsx
+*.pdf
+*.txt
+*.gif
+*.tex

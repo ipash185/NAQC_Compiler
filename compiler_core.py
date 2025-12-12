@@ -95,6 +95,18 @@ def is_slot_compatible(slot_A, slot_B, r_blk):
     if euclid_dist(p2, p4) < r_blk: return False
     return True
 
+def get_neighbors(pos, R, C):
+    """
+    Returns all valid neighboring grid positions (up, down, left, right).
+    """
+    r, c = pos
+    neighbors = []
+    for dr, dc in [(-1,0), (1,0), (0,-1), (0,1)]:
+        nr, nc = r + dr, c + dc
+        if 0 <= nr < R and 0 <= nc < C:
+            neighbors.append((nr, nc))
+    return neighbors
+
 def build_right_filled_table(time_series_table, num_qubits):
     """
     Builds the Right-Filled Table that propagates future 'C' (Close) events backwards.
@@ -211,29 +223,76 @@ def generate_hardware_instructions(time_series_table, canonical_mapping, busiest
         num_active_pairs_to_map = len(active_logical_pairs)
         active_pairs_to_map = active_logical_pairs
 
-        # --- PHASE 1: WISHLIST GENERATION (Check if pairs are already adjacent) ---
-        wishlist_slots = []  # (pair_index, slot_coords)
-        pairs_needing_movement = []
+        # --- PHASE 1: WISHLIST GENERATION ---
+        # Priority 0: Already adjacent (stay put)
+        # Priority 1: Can become adjacent with 1-step move
+        # Priority 2: Needs full routing (fallback)
+        wishlist_slots = []  # (priority, slot_coords, pair_index, move_dict)
+        # move_dict: {qubit_id: target_pos} for qubits that need to move
+        
+        occupied_positions = set(current_qubit_positions.values())
         
         for i, (q1, q2) in enumerate(active_pairs_to_map):
             p1 = current_qubit_positions.get(q1)
             p2 = current_qubit_positions.get(q2)
             
-            is_adjacent = False
-            if p1 and p2:
-                dist = euclid_dist(p1, p2)
-                if abs(dist - 1.0) < 1e-6:  # Already adjacent
-                    is_adjacent = True
-                    wishlist_slots.append((i, (p1, p2)))
-            
-            if not is_adjacent:
-                pairs_needing_movement.append(i)
+            if not p1 or not p2:
+                continue
 
-        # --- PHASE 2: GREEDY VALIDATION (Check blockade compatibility) ---
+            dist = euclid_dist(p1, p2)
+            
+            # Priority 0: Already Adjacent (Stay Put)
+            if abs(dist - 1.0) < 1e-6:
+                wishlist_slots.append((0, (p1, p2), i, {}))
+                continue
+            
+            # Priority 1: Try to move ONE qubit to an empty neighbor of the other
+            # Find empty neighbors of p2
+            neighbors_p2 = [n for n in get_neighbors(p2, R, C) if n not in occupied_positions]
+            # Find empty neighbors of p1
+            neighbors_p1 = [n for n in get_neighbors(p1, R, C) if n not in occupied_positions]
+            
+            candidate_found = False
+            
+            # Option A: Move q1 -> neighbor of p2
+            if neighbors_p2:
+                # Pick the neighbor closest to q1's current pos to minimize travel
+                best_n = min(neighbors_p2, key=lambda n: euclid_dist(n, p1))
+                slot = (best_n, p2)
+                wishlist_slots.append((1, slot, i, {q1: best_n}))
+                candidate_found = True
+            
+            # Option B: Move q2 -> neighbor of p1 (only if Option A didn't work)
+            if not candidate_found and neighbors_p1:
+                best_n = min(neighbors_p1, key=lambda n: euclid_dist(n, p2))
+                slot = (p1, best_n)
+                wishlist_slots.append((1, slot, i, {q2: best_n}))
+                candidate_found = True
+            
+            # If neither worked, it falls to Priority 2 (implicit, handled later)
+
+        # --- PHASE 2: GREEDY VALIDATION ---
+        # Sort by priority: 0 (Stay) -> 1 (Move 1 step)
+        wishlist_slots.sort(key=lambda x: x[0])
+        
         accepted_dynamic_slots = []  # List of slot coords
         accepted_pair_indices = set()
+        claimed_empty_spots = set()  # Track spots claimed by Priority 1 moves
         
-        for idx, slot in wishlist_slots:
+        # Store the specific targets for accepted pairs
+        accepted_moves = {}  # pair_idx -> move_dict
+        
+        for priority, slot, idx, move_dict in wishlist_slots:
+            # Check 1: Physical Collision (Target spot availability)
+            collision = False
+            for target_pos in move_dict.values():
+                if target_pos in claimed_empty_spots:
+                    collision = True
+                    break
+            if collision:
+                continue
+
+            # Check 2: Blockade Compatibility
             is_compatible = True
             for existing_slot in accepted_dynamic_slots:
                 if not is_slot_compatible(slot, existing_slot, r_blk):
@@ -243,8 +302,12 @@ def generate_hardware_instructions(time_series_table, canonical_mapping, busiest
             if is_compatible:
                 accepted_dynamic_slots.append(slot)
                 accepted_pair_indices.add(idx)
-            else:
-                pairs_needing_movement.append(idx)
+                accepted_moves[idx] = move_dict
+                for target_pos in move_dict.values():
+                    claimed_empty_spots.add(target_pos)
+        
+        # Identify who is left for the static layout
+        pairs_needing_movement = [i for i in range(num_active_pairs_to_map) if i not in accepted_pair_indices]
 
         # --- PHASE 3: FILLING THE GAPS (Hybrid with Static Layout) ---
         compatible_static_slots = []
@@ -268,11 +331,20 @@ def generate_hardware_instructions(time_series_table, canonical_mapping, busiest
                 compatible_static_slots = physical_layout
 
         # --- PHASE 4: ASSIGNMENT ---
-        # A. Assign accepted dynamic pairs (stay put)
+        # A. Assign accepted dynamic pairs (Priority 0 & 1)
         for idx in accepted_pair_indices:
             q1, q2 = active_pairs_to_map[idx]
+            move_dict = accepted_moves.get(idx, {})
+            
+            # Default: Stay at current pos
             active_qubit_targets[q1] = current_qubit_positions[q1]
             active_qubit_targets[q2] = current_qubit_positions[q2]
+            
+            # Override if there is a move (Priority 1)
+            if q1 in move_dict:
+                active_qubit_targets[q1] = move_dict[q1]
+            if q2 in move_dict:
+                active_qubit_targets[q2] = move_dict[q2]
             
         # B. Assign movers (Hungarian)
         if pairs_needing_movement:

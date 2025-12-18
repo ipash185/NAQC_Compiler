@@ -17,30 +17,30 @@ except Exception:
 
 # Define the CSV files for each category
 qft_files = {
-    # 'Original': 'qft_compiler_results_original.csv',
-    # 'O1': 'qft_compiler_results_o1.csv',
-    # 'O2': 'qft_compiler_results_o2.csv',
-    # 'O3': 'qft_compiler_results_o3.csv',
-    'Final': 'qft_compiler_results_final2.csv',
-    'Final_newparam_anticrowd': 'qft_compiler_results_final_newparam_anticrowd.csv',
-    'newparam_right_filled_dynamic_layout': 'qft_compiler_results_newparam_right_filled_dynamic_layout.csv',
-    'newparam_right_filled_dynamic_layout2': 'qft_compiler_results_newparam_right_filled_dynamic_layout2.csv',
-    # 'Final_1': 'qft_compiler_results_final3.csv'
+    # 'Original': 'results/qft_ladder/qft_compiler_results_original.csv',
+    # 'O1': 'results/qft_ladder/qft_compiler_results_o1.csv',
+    # 'O2': 'results/qft_ladder/qft_compiler_results_o2.csv',
+    # 'O3': 'results/qft_ladder/qft_compiler_results_o3.csv',
+    'Final': 'results/qft_ladder/qft_compiler_results_final2.csv',
+    'Final_newparam_anticrowd': 'results/qft_ladder/qft_compiler_results_final_newparam_anticrowd.csv',
+    'newparam_right_filled_dynamic_layout': 'results/qft_ladder/qft_compiler_results_newparam_right_filled_dynamic_layout.csv',
+    'newparam_right_filled_dynamic_layout2': 'results/qft_ladder/qft_compiler_results_newparam_right_filled_dynamic_layout2.csv',
+    # 'Final_1': 'results/qft_ladder/qft_compiler_results_final3.csv'
 }
 
 tetris_files = {
-    # 'Original': 'tetris_compiler_results_original.csv',
-    # 'O1': 'tetris_compiler_results_o1.csv',
-    # 'O2': 'tetris_compiler_results_o2.csv',
-    # 'O3': 'tetris_compiler_results_o3.csv',
-    'Final': 'tetris_compiler_results_final2.csv',
-    'Final_newparam_anticrowd': 'tetris_compiler_results_final_newparam_anticrowd.csv',
-    'newparam_right_filled_dynamic_layout': 'tetris_compiler_results_newparam_right_filled_dynamic_layout.csv',
-    'newparam_right_filled_dynamic_layout2': 'tetris_compiler_results_newparam_right_filled_dynamic_layout2.csv',
-    # 'Final_1': 'tetris_compiler_results_final3.csv'
+    # 'Original': 'results/tetris_ladder/tetris_compiler_results_original.csv',
+    # 'O1': 'results/tetris_ladder/tetris_compiler_results_o1.csv',
+    # 'O2': 'results/tetris_ladder/tetris_compiler_results_o2.csv',
+    # 'O3': 'results/tetris_ladder/tetris_compiler_results_o3.csv',
+    'Final': 'results/tetris_ladder/tetris_compiler_results_final2.csv',
+    'Final_newparam_anticrowd': 'results/tetris_ladder/tetris_compiler_results_final_newparam_anticrowd.csv',
+    'newparam_right_filled_dynamic_layout': 'results/tetris_ladder/tetris_compiler_results_newparam_right_filled_dynamic_layout.csv',
+    'newparam_right_filled_dynamic_layout2': 'results/tetris_ladder/tetris_compiler_results_newparam_right_filled_dynamic_layout2.csv',
+    # 'Final_1': 'results/tetris_ladder/tetris_compiler_results_final3.csv'
 }
 
-# Ladder ordering (variant names produced by benchmark_runner_v2.py)
+# Ladder ordering (variant names produced by benchmark_runner.py)
 LADDER_ORDER = [
     "1_all_random",
     "2_greedy_nearest_idle_parking",
@@ -237,7 +237,7 @@ def plot_feature_interactive(data_dict, feature, category_name, output_dir_html)
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--csv-dir", type=str, default=".")
+    parser.add_argument("--csv-dir", type=str, default="results/qft_ladder")
     parser.add_argument("--mode", type=str, choices=["legacy", "ladder", "both"], default="both")
     parser.add_argument("--datasets", type=str, choices=["qft", "tetris", "both"], default="both")
     parser.add_argument("--output-dir", type=str, default=None)
@@ -245,7 +245,7 @@ def main():
 
     csv_dir = args.csv_dir
     out_dir = args.output_dir or (
-        "plots_ladder" if args.mode == "ladder" else "plots_right_filled_dynamic_layout2"
+        "plots/plots_ladder" if args.mode == "ladder" else "plots/plots_right_filled_dynamic_layout2"
     )
     os.makedirs(out_dir, exist_ok=True)
     interactive_output_dir = os.path.join(out_dir, "interactive")

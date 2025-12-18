@@ -5,13 +5,16 @@ import time
 import pandas as pd
 import numpy as np
 import re
+import argparse
+from typing import Optional
 from qiskit import QuantumCircuit, qasm2
 from qiskit.compiler import transpile
 
 # --- Import from compiler_core ---
 from compiler_core import (
     analyze_qasm_file, find_busiest_timestamp, sample_max_parallel,
-    create_initial_mapping, generate_hardware_instructions
+    create_initial_mapping, generate_hardware_instructions,
+    CompilerOptions, AssignmentMode, IdleParkingMode, CandidateSlotsMode
 )
 
 
@@ -60,8 +63,8 @@ def calculate_dasatom_metrics(final_instructions, transpiled_circuit, preprocess
         "Num Gate Cycles": h_depth, "Total_T (us)": T_total_time, "Idle Time (us)": T_idle
     }
 
-def run_benchmark(qasm_file_path, R, C, r_int, r_blk):
-    print(f"  Processing {os.path.basename(qasm_file_path)}...")
+def run_benchmark(qasm_file_path, R, C, r_int, r_blk, physical_layout, options: CompilerOptions):
+    print(f"  Processing {os.path.basename(qasm_file_path)} [{options}]...")
     original_circuit = QuantumCircuit.from_qasm_file(qasm_file_path)
     
     dasatom_basis = ['cz', 'h', 's', 't', 'rx', 'ry', 'rz']
@@ -79,13 +82,20 @@ def run_benchmark(qasm_file_path, R, C, r_int, r_blk):
         os.remove("temp_preprocessed.qasm"); return None
     busiest_timestamp, busiest_pairs = find_busiest_timestamp(time_series)
     
-    # Generate single optimized layout
-    max_parallel, physical_layout = sample_max_parallel(R, C, r_int, r_blk, m=100)
-    
     canonical_mapping = create_initial_mapping(busiest_pairs, physical_layout)
     
     # Pass layout and blockade radius to compiler
-    final_instructions = generate_hardware_instructions(time_series, canonical_mapping, busiest_pairs, num_qubits, R, C, physical_layout, r_blk)
+    final_instructions = generate_hardware_instructions(
+        time_series,
+        canonical_mapping,
+        busiest_pairs,
+        num_qubits,
+        R,
+        C,
+        physical_layout,
+        r_blk,
+        options=options,
+    )
     
     end_time = time.time()
     os.remove("temp_preprocessed.qasm")
@@ -96,49 +106,197 @@ def run_benchmark(qasm_file_path, R, C, r_int, r_blk):
         "Num CZ Gates": transpiled_circuit.count_ops().get('cz', 0),
         **das_metrics,
         "Elapsed Time (s)": end_time - start_time,
+        "Variant": options.variant_name,
         "instructions": final_instructions  # Save for visualization
     }
     return all_stats
 
-def main_experiment(circuit_folder_path):
+def ladder_variants() -> dict:
+    # Ordered exactly as your requested ladder output list.
+    base = CompilerOptions()
+
+    return {
+        "1_all_random": CompilerOptions(
+            variant_name="all_random",
+            enable_keep_adjacent=False,
+            enable_one_step_move=False,
+            candidate_slots_mode=CandidateSlotsMode.ALL_COMPATIBLE,
+            pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
+            assignment_mode=AssignmentMode.RANDOM,
+            idle_parking_mode=IdleParkingMode.RANDOM,
+            random_seed=base.random_seed,
+        ),
+        "2_greedy_nearest_idle_parking": CompilerOptions(
+            variant_name="2_greedy_nearest_idle_parking",
+            enable_keep_adjacent=False,
+            enable_one_step_move=False,
+            candidate_slots_mode=CandidateSlotsMode.ALL_COMPATIBLE,
+            pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
+            assignment_mode=AssignmentMode.RANDOM,
+            idle_parking_mode=IdleParkingMode.GREEDY_NEAREST,
+            random_seed=base.random_seed,
+        ),
+        "3_hungarian": CompilerOptions(
+            variant_name="3_hungarian",
+            enable_keep_adjacent=False,
+            enable_one_step_move=False,
+            candidate_slots_mode=CandidateSlotsMode.ALL_COMPATIBLE,
+            pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
+            assignment_mode=base.assignment_mode,
+            idle_parking_mode=IdleParkingMode.GREEDY_NEAREST,
+            random_seed=base.random_seed,
+        ),
+        "4_CoM_subset": CompilerOptions(
+            variant_name="4_CoM_subset",
+            enable_keep_adjacent=False,
+            enable_one_step_move=False,
+            candidate_slots_mode=base.candidate_slots_mode,
+            pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
+            assignment_mode=base.assignment_mode,
+            idle_parking_mode=IdleParkingMode.GREEDY_NEAREST,
+            random_seed=base.random_seed,
+        ),
+        "5_rft_idle_parking": CompilerOptions(
+            variant_name="5_rft_idle_parking",
+            enable_keep_adjacent=False,
+            enable_one_step_move=False,
+            candidate_slots_mode=base.candidate_slots_mode,
+            pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
+            assignment_mode=base.assignment_mode,
+            idle_parking_mode=base.idle_parking_mode,
+            random_seed=base.random_seed,
+        ),
+        "6_dynamic_slot_0q_move": CompilerOptions(
+            variant_name="6_dynamic_slot_0q_move",
+            enable_keep_adjacent=True,
+            enable_one_step_move=False,
+            candidate_slots_mode=base.candidate_slots_mode,
+            pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
+            assignment_mode=base.assignment_mode,
+            idle_parking_mode=base.idle_parking_mode,
+            random_seed=base.random_seed,
+        ),
+        "7_dynamic_slot_01q_move": CompilerOptions(
+            variant_name="7_dynamic_slot_01q_move",
+            enable_keep_adjacent=base.enable_keep_adjacent,
+            enable_one_step_move=base.enable_one_step_move,
+            candidate_slots_mode=base.candidate_slots_mode,
+            pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
+            assignment_mode=base.assignment_mode,
+            idle_parking_mode=base.idle_parking_mode,
+            random_seed=base.random_seed,
+        ),
+        # idle qubit move to future partner closest position
+        "8_optimized_eviction": CompilerOptions(
+            variant_name="8_optimized_eviction",
+            enable_keep_adjacent=base.enable_keep_adjacent,
+            enable_one_step_move=base.enable_one_step_move,
+            candidate_slots_mode=base.candidate_slots_mode,
+            pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
+            assignment_mode=base.assignment_mode,
+            idle_parking_mode=base.idle_parking_mode,
+            random_seed=base.random_seed,
+            evicted_park_closest_to_partner=True,
+        ),
+        # "9_rft_hungarian_bias": CompilerOptions(
+        #     variant_name="9_rft_hungarian_bias",
+        #     enable_keep_adjacent=base.enable_keep_adjacent,
+        #     enable_one_step_move=base.enable_one_step_move,
+        #     candidate_slots_mode=base.candidate_slots_mode,
+        #     pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
+        #     assignment_mode=base.assignment_mode,
+        #     idle_parking_mode=base.idle_parking_mode,
+        #     random_seed=base.random_seed,
+        #     enable_rft_hungarian_bias=True,
+        # ),
+    }
+
+
+def main_experiment(circuit_folder_path: str, dataset: str, limit: Optional[int] = None):
     if not os.path.isdir(circuit_folder_path):
         print(f"Error: Directory '{circuit_folder_path}' not found."); return
-    results = []
     R, C, r_int, r_blk = 15, 15, 2, 4
+
+    # Generate single optimized layout ONCE for fair comparisons across variants
+    _, physical_layout = sample_max_parallel(R, C, r_int, r_blk, m=100)
+
+    variants = ladder_variants()
     
     # Create instructions output directory
-    instructions_dir = "instruction_logs"
-    os.makedirs(instructions_dir, exist_ok=True)
-    
-    for filename in sorted(os.listdir(circuit_folder_path)):
-        if filename.endswith(".qasm"):
-            qasm_path = os.path.join(circuit_folder_path, filename)
-            stats = run_benchmark(qasm_path, R, C, r_int, r_blk)
-            if stats:
-                # Save hardware instructions for this circuit
-                if 'instructions' in stats:
-                    circuit_name = os.path.splitext(filename)[0]
-                    instruction_file = os.path.join(instructions_dir, f"{circuit_name}_instructions.txt")
-                    with open(instruction_file, "w") as f:
-                        f.write("\n".join(stats['instructions']))
-                results.append(stats)
-    if not results: print("No valid .qasm files processed."); return
-    df = pd.DataFrame(results)
-    report_columns = [
-        "QASM File", "Num Qubit", "Num CZ Gates", "Circuit Depth", "Fidelity (DasAtom Model)", "Fidelity (Realistic)",
-        "Movement Fidelity", "Num Movement Ops", "Num Transferred Qubits", "Num Moves",
-        "Total Move Distance", "Num Gate Cycles", "Num Partitions", "Elapsed Time (s)", 
-        "Total_T (us)", "Idle Time (us)"
+    instructions_root = os.path.join("instruction_logs", f"{dataset}_ladder")
+    os.makedirs(instructions_root, exist_ok=True)
+
+    # Prepare file list
+    qasm_files = [
+        os.path.join(circuit_folder_path, fn)
+        for fn in sorted(os.listdir(circuit_folder_path))
+        if fn.endswith(".qasm")
     ]
-    df["Num Partitions"] = df["Num Gate Cycles"]
+    if limit is not None:
+        qasm_files = qasm_files[: max(0, int(limit))]
+
+    if not qasm_files:
+        print("No valid .qasm files found.")
+        return
+
+    for variant_name, options in variants.items():
+        print(f"\n=== Running variant: {variant_name} ===")
+        results = []
+        instructions_dir = os.path.join(instructions_root, variant_name)
+        os.makedirs(instructions_dir, exist_ok=True)
     
-    # Remove instructions column before saving CSV
-    df = df[report_columns]
-    df.to_csv("qft_compiler_results_newparam_right_filled_dynamic_layout_rft_hungarian.csv", index=False)
-    print(f"\n✓ Results saved to qft_compiler_results_newparam_right_filled_dynamic_layout_rft_hungarian.csv")
-    print(f"✓ Hardware instructions for {len(results)} circuits saved to '{instructions_dir}/' directory")
+        for qasm_path in qasm_files:
+            filename = os.path.basename(qasm_path)
+            stats = run_benchmark(qasm_path, R, C, r_int, r_blk, physical_layout, options)
+            if not stats:
+                continue
+
+            # Save hardware instructions for this circuit
+            if "instructions" in stats and stats["instructions"]:
+                circuit_name = os.path.splitext(filename)[0]
+                instruction_file = os.path.join(instructions_dir, f"{circuit_name}_instructions.txt")
+                with open(instruction_file, "w") as f:
+                    f.write("\n".join(stats["instructions"]))
+
+            results.append(stats)
+
+        if not results:
+            print(f"No valid .qasm files processed for {variant_name}.")
+            continue
+
+        df = pd.DataFrame(results)
+        df["Num Partitions"] = df["Num Gate Cycles"]
+        report_columns = [
+            "Variant",
+            "QASM File",
+            "Num Qubit",
+            "Num CZ Gates",
+            "Circuit Depth",
+            "Fidelity (DasAtom Model)",
+            "Fidelity (Realistic)",
+            "Movement Fidelity",
+            "Num Movement Ops",
+            "Num Transferred Qubits",
+            "Num Moves",
+            "Total Move Distance",
+            "Num Gate Cycles",
+            "Num Partitions",
+            "Elapsed Time (s)",
+            "Total_T (us)",
+            "Idle Time (us)",
+        ]
+
+        df = df[report_columns]
+        out_csv = f"{dataset}_ladder_{variant_name}.csv"
+        df.to_csv(out_csv, index=False)
+        print(f"✓ Results saved to {out_csv}")
+        print(f"✓ Hardware instructions saved to '{instructions_dir}'")
 
 if __name__ == '__main__':
-    user_qasm_folder = "../dasatom/DasAtom-main/Data/qiskit-bench/qft/qft_small"
-    # user_qasm_folder = "../dasatom/DasAtom-main/Data/Q_Tetris"
-    main_experiment(user_qasm_folder)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--folder", type=str, default="../dasatom/DasAtom-main/Data/qiskit-bench/qft/qft_small")
+    parser.add_argument("--dataset", type=str, default="qft")
+    parser.add_argument("--limit", type=int, default=None)
+    args = parser.parse_args()
+
+    main_experiment(args.folder, dataset=args.dataset, limit=args.limit)

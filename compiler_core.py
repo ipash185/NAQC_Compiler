@@ -9,6 +9,99 @@ import random
 import math
 import numpy as np
 from scipy.optimize import linear_sum_assignment # <-- The key import for intelligent assignment
+from dataclasses import dataclass
+from enum import Enum
+from typing import Optional
+
+
+class AssignmentMode(str, Enum):
+    HUNGARIAN = "hungarian"
+    RANDOM = "random"
+
+
+class IdleParkingMode(str, Enum):
+    RFT_GREEDY = "rft_greedy"           # current behavior
+    GREEDY_NEAREST = "greedy_nearest"   # ignore RFT, park nearest empty
+    RANDOM = "random"                  # random empty spot
+
+
+class CandidateSlotsMode(str, Enum):
+    COM_SUBSET = "com_subset"           # current behavior: take len(movers) nearest to CoM
+    ALL_COMPATIBLE = "all_compatible"   # use all compatible static slots
+
+
+@dataclass(frozen=True)
+class CompilerOptions:
+    variant_name: str = "unnamed"
+
+    # Dynamic layout features
+    enable_keep_adjacent: bool = True
+    enable_one_step_move: bool = True
+
+    # Movers assignment features
+    candidate_slots_mode: CandidateSlotsMode = CandidateSlotsMode.COM_SUBSET
+    pad_cost_matrix_to_square: bool = False  # legacy toggle; scipy supports rectangular
+    assignment_mode: AssignmentMode = AssignmentMode.HUNGARIAN
+
+    # Idle parking features
+    idle_parking_mode: IdleParkingMode = IdleParkingMode.RFT_GREEDY
+
+    # RFT idle parking heuristic toggle (evicted qubits only)
+    # False: legacy: minimize dist(current->spot) + dist(spot->partner_pos)
+    # True : new: park closest to partner_pos (static qubit)
+    evicted_park_closest_to_partner: bool = False
+
+    # RFT future-biased Hungarian assignment (movers)
+    # When enabled, the Hungarian cost includes an extra term that pulls each qubit
+    # toward the position of its nearest (in time) future partner from the RFT.
+    enable_rft_hungarian_bias: bool = False
+    rft_hungarian_bias_weight: float = 0.3
+    rft_hungarian_bias_max_time_dist: int = 3
+
+    # Randomness control (used when assignment_mode or idle_parking_mode is RANDOM)
+    random_seed: int = 42
+
+
+def _pick_idle_position(
+    *,
+    qubit: int,
+    available_positions: list,
+    current_qubit_positions: dict,
+    final_target_positions: dict,
+    center_of_mass,
+    current_future_partners: dict,
+    options: CompilerOptions,
+    rng: random.Random,
+    max_partner_dist: int,
+    is_evicted: bool,
+):
+    if not available_positions:
+        return None
+
+    if options.idle_parking_mode == IdleParkingMode.RANDOM:
+        return rng.choice(available_positions)
+
+    if options.idle_parking_mode == IdleParkingMode.GREEDY_NEAREST:
+        cur = current_qubit_positions.get(qubit, center_of_mass)
+        return min(available_positions, key=lambda p: euclid_dist(p, cur))
+
+    # Default: RFT_GREEDY (current behavior)
+    future_partners = current_future_partners.get(qubit, [])
+    if future_partners:
+        partner, dist = sorted(future_partners, key=lambda x: x[1])[0]
+        if partner in final_target_positions and dist <= max_partner_dist:
+            partner_pos = final_target_positions[partner]
+
+            if is_evicted and options.evicted_park_closest_to_partner:
+                return min(available_positions, key=lambda spot: euclid_dist(spot, partner_pos))
+
+            cur = current_qubit_positions.get(qubit, center_of_mass)
+            return min(
+                available_positions,
+                key=lambda spot: euclid_dist(cur, spot) + euclid_dist(spot, partner_pos),
+            )
+
+    return min(available_positions, key=lambda p: euclid_dist(p, center_of_mass))
 
 # --- All helper functions (analyze_qasm_file, etc.) are unchanged ---
 # ... (These functions are standard and do not need modification) ...
@@ -192,7 +285,17 @@ def generate_safe_shuttle_instructions(current_positions, target_positions, R, C
 
 
 # --- THIS IS THE FULLY UPGRADED, STATE-OF-THE-ART COMPILER LOGIC ---
-def generate_hardware_instructions(time_series_table, canonical_mapping, busiest_pairs, num_qubits, R, C, physical_layout, r_blk):
+def generate_hardware_instructions(
+    time_series_table,
+    canonical_mapping,
+    busiest_pairs,
+    num_qubits,
+    R,
+    C,
+    physical_layout,
+    r_blk,
+    options: Optional[CompilerOptions] = None,
+):
     """
     Dynamic Active-First Strategy:
     - Tries to keep adjacent pairs in place if blockade-compatible
@@ -203,15 +306,20 @@ def generate_hardware_instructions(time_series_table, canonical_mapping, busiest
     current_qubit_positions = {}
     is_first_placement = True
     
-    # Pre-compute right-filled table for smart idle parking
-    right_filled_table = build_right_filled_table(time_series_table, num_qubits)
+    options = options or CompilerOptions()
+    rng = random.Random(options.random_seed)
+
+    # Pre-compute right-filled table for smart idle parking (only if enabled)
+    right_filled_table = None
+    if options.idle_parking_mode == IdleParkingMode.RFT_GREEDY or options.enable_rft_hungarian_bias:
+        right_filled_table = build_right_filled_table(time_series_table, num_qubits)
 
     for timestamp_name in time_series_table.columns:
         instructions_for_this_step = [f"--- Processing {timestamp_name} ---"]
         active_logical_pairs = get_c_pairs_for_timestamp(time_series_table, timestamp_name)
         
         # Get right-filled info for this timestamp
-        current_future_partners = right_filled_table.get(timestamp_name, {})
+        current_future_partners = right_filled_table.get(timestamp_name, {}) if right_filled_table else {}
 
         if not active_logical_pairs:
             instructions_for_this_step.append("No two-qubit 'C' gates in this timestamp. Skipping.")
@@ -242,11 +350,13 @@ def generate_hardware_instructions(time_series_table, canonical_mapping, busiest
             dist = euclid_dist(p1, p2)
             
             # Priority 0: Already Adjacent (Stay Put)
-            if abs(dist - 1.0) < 1e-6:
+            if options.enable_keep_adjacent and abs(dist - 1.0) < 1e-6:
                 wishlist_slots.append((0, (p1, p2), i, {}))
                 continue
             
             # Priority 1: Try to move ONE qubit to an empty neighbor of the other
+            if not options.enable_one_step_move:
+                continue
             # Find empty neighbors of p2
             neighbors_p2 = [n for n in get_neighbors(p2, R, C) if n not in occupied_positions]
             # Find empty neighbors of p1
@@ -359,40 +469,142 @@ def generate_hardware_instructions(time_series_table, canonical_mapping, busiest
             else:
                 center_of_mass = (R/2, C/2)
             
-            # Sort and select candidate slots
-            candidate_slots = sorted(compatible_static_slots, key=lambda s: 
-                euclid_dist(s[0], center_of_mass) + euclid_dist(s[1], center_of_mass)
-            )[:len(movers)]
-            
-            # Build cost matrix
-            cost_matrix = np.zeros((len(movers), len(candidate_slots)))
-            for i, (q1, q2) in enumerate(movers):
-                curr_p1 = current_qubit_positions.get(q1, (R/2, C/2))
-                curr_p2 = current_qubit_positions.get(q2, (R/2, C/2))
-                
-                for j, phys_slot in enumerate(candidate_slots):
-                    s1, s2 = phys_slot
-                    cost_A = euclid_dist(curr_p1, s1) + euclid_dist(curr_p2, s2)
-                    cost_B = euclid_dist(curr_p1, s2) + euclid_dist(curr_p2, s1)
-                    cost_matrix[i, j] = min(cost_A, cost_B)
-            
-            # Solve Hungarian
-            row_ind, col_ind = linear_sum_assignment(cost_matrix)
-            
-            for r, c in zip(row_ind, col_ind):
-                q1, q2 = movers[r]
-                s1, s2 = candidate_slots[c]
-                
-                curr_p1 = current_qubit_positions.get(q1, (R/2, C/2))
-                curr_p2 = current_qubit_positions.get(q2, (R/2, C/2))
-                
-                dist_A = euclid_dist(curr_p1, s1) + euclid_dist(curr_p2, s2)
-                dist_B = euclid_dist(curr_p1, s2) + euclid_dist(curr_p2, s1)
-                
-                if dist_A < dist_B:
-                    active_qubit_targets[q1], active_qubit_targets[q2] = tuple(s1) if isinstance(s1, list) else s1, tuple(s2) if isinstance(s2, list) else s2
-                else:
-                    active_qubit_targets[q1], active_qubit_targets[q2] = tuple(s2) if isinstance(s2, list) else s2, tuple(s1) if isinstance(s1, list) else s1
+            # Select candidate slots
+            if options.candidate_slots_mode == CandidateSlotsMode.ALL_COMPATIBLE:
+                candidate_slots = list(compatible_static_slots)
+            else:
+                candidate_slots = sorted(
+                    compatible_static_slots,
+                    key=lambda s: euclid_dist(s[0], center_of_mass) + euclid_dist(s[1], center_of_mass),
+                )[: len(movers)]
+
+            if options.assignment_mode == AssignmentMode.RANDOM:
+                if len(candidate_slots) < len(movers):
+                    candidate_slots = list(compatible_static_slots)
+                rng.shuffle(candidate_slots)
+                chosen_slots = candidate_slots[: len(movers)]
+                for (q1, q2), (s1, s2) in zip(movers, chosen_slots):
+                    curr_p1 = current_qubit_positions.get(q1, (R / 2, C / 2))
+                    curr_p2 = current_qubit_positions.get(q2, (R / 2, C / 2))
+                    dist_A = euclid_dist(curr_p1, s1) + euclid_dist(curr_p2, s2)
+                    dist_B = euclid_dist(curr_p1, s2) + euclid_dist(curr_p2, s1)
+                    if dist_A <= dist_B:
+                        active_qubit_targets[q1], active_qubit_targets[q2] = (
+                            tuple(s1) if isinstance(s1, list) else s1,
+                            tuple(s2) if isinstance(s2, list) else s2,
+                        )
+                    else:
+                        active_qubit_targets[q1], active_qubit_targets[q2] = (
+                            tuple(s2) if isinstance(s2, list) else s2,
+                            tuple(s1) if isinstance(s1, list) else s1,
+                        )
+            else:
+                def _future_anchor(q: int):
+                    if not options.enable_rft_hungarian_bias or options.rft_hungarian_bias_weight <= 0:
+                        return None, 0.0
+
+                    partners = current_future_partners.get(q, [])
+                    if not partners:
+                        return None, 0.0
+
+                    partner, time_dist = sorted(partners, key=lambda x: x[1])[0]
+                    if time_dist > options.rft_hungarian_bias_max_time_dist:
+                        return None, 0.0
+
+                    # Prefer partner's target if already assigned this step; else fall back to current position.
+                    partner_pos = active_qubit_targets.get(partner) or current_qubit_positions.get(partner)
+                    if partner_pos is None:
+                        return None, 0.0
+
+                    return partner_pos, (1.0 / (time_dist + 1))
+
+                # Build cost matrix
+                cost_matrix = np.zeros((len(movers), len(candidate_slots)))
+                for i, (q1, q2) in enumerate(movers):
+                    curr_p1 = current_qubit_positions.get(q1, (R / 2, C / 2))
+                    curr_p2 = current_qubit_positions.get(q2, (R / 2, C / 2))
+
+                    anchor_1, w1 = _future_anchor(q1)
+                    anchor_2, w2 = _future_anchor(q2)
+                    for j, phys_slot in enumerate(candidate_slots):
+                        s1, s2 = phys_slot
+                        cost_A = euclid_dist(curr_p1, s1) + euclid_dist(curr_p2, s2)
+                        cost_B = euclid_dist(curr_p1, s2) + euclid_dist(curr_p2, s1)
+
+                        if options.enable_rft_hungarian_bias and options.rft_hungarian_bias_weight > 0:
+                            future_A = 0.0
+                            if anchor_1 is not None:
+                                future_A += euclid_dist(s1, anchor_1) * w1
+                            if anchor_2 is not None:
+                                future_A += euclid_dist(s2, anchor_2) * w2
+                            future_B = 0.0
+                            if anchor_1 is not None:
+                                future_B += euclid_dist(s2, anchor_1) * w1
+                            if anchor_2 is not None:
+                                future_B += euclid_dist(s1, anchor_2) * w2
+
+                            cost_matrix[i, j] = min(
+                                cost_A + options.rft_hungarian_bias_weight * future_A,
+                                cost_B + options.rft_hungarian_bias_weight * future_B,
+                            )
+                        else:
+                            cost_matrix[i, j] = min(cost_A, cost_B)
+
+                # Optional legacy padding (does not change optimal assignment, but reproduces older experiments)
+                if options.pad_cost_matrix_to_square:
+                    n_rows, n_cols = cost_matrix.shape
+                    n = max(n_rows, n_cols)
+                    if n_rows != n or n_cols != n:
+                        # linear_sum_assignment requires each row/col to have at least
+                        # one finite entry; use a very large finite penalty for dummies.
+                        padded = np.full((n, n), 1e9)
+                        padded[:n_rows, :n_cols] = cost_matrix
+                        cost_matrix = padded
+
+                # Solve Hungarian
+                row_ind, col_ind = linear_sum_assignment(cost_matrix)
+
+                # If padded, ignore dummy assignments
+                for r, c in zip(row_ind, col_ind):
+                    if r >= len(movers) or c >= len(candidate_slots):
+                        continue
+                    q1, q2 = movers[r]
+                    s1, s2 = candidate_slots[c]
+
+                    curr_p1 = current_qubit_positions.get(q1, (R / 2, C / 2))
+                    curr_p2 = current_qubit_positions.get(q2, (R / 2, C / 2))
+
+                    anchor_1, w1 = _future_anchor(q1)
+                    anchor_2, w2 = _future_anchor(q2)
+
+                    dist_A = euclid_dist(curr_p1, s1) + euclid_dist(curr_p2, s2)
+                    dist_B = euclid_dist(curr_p1, s2) + euclid_dist(curr_p2, s1)
+
+                    if options.enable_rft_hungarian_bias and options.rft_hungarian_bias_weight > 0:
+                        future_A = 0.0
+                        if anchor_1 is not None:
+                            future_A += euclid_dist(s1, anchor_1) * w1
+                        if anchor_2 is not None:
+                            future_A += euclid_dist(s2, anchor_2) * w2
+                        future_B = 0.0
+                        if anchor_1 is not None:
+                            future_B += euclid_dist(s2, anchor_1) * w1
+                        if anchor_2 is not None:
+                            future_B += euclid_dist(s1, anchor_2) * w2
+
+                        dist_A = dist_A + options.rft_hungarian_bias_weight * future_A
+                        dist_B = dist_B + options.rft_hungarian_bias_weight * future_B
+
+                    if dist_A <= dist_B:
+                        active_qubit_targets[q1], active_qubit_targets[q2] = (
+                            tuple(s1) if isinstance(s1, list) else s1,
+                            tuple(s2) if isinstance(s2, list) else s2,
+                        )
+                    else:
+                        active_qubit_targets[q1], active_qubit_targets[q2] = (
+                            tuple(s2) if isinstance(s2, list) else s2,
+                            tuple(s1) if isinstance(s1, list) else s1,
+                        )
         else:
             # Need center_of_mass for idle placement even if no movers
             active_qubits = [q for pair in active_pairs_to_map for q in pair]
@@ -414,31 +626,26 @@ def generate_hardware_instructions(time_series_table, canonical_mapping, busiest
             idle_qubits = set(range(num_qubits)) - set(final_target_positions.keys())
             available_positions = list(set((r, c) for r in range(R) for c in range(C)) - set(final_target_positions.values()))
             
-            # Smart idle placement using right-filled table
+            # Idle placement (toggleable)
             for qubit in idle_qubits:
                 if not available_positions:
                     break
-                
-                # Find this qubit's nearest future partners
-                future_partners = current_future_partners.get(qubit, [])
-                
-                if future_partners:
-                    # Sort by distance (closest first)
-                    future_partners = sorted(future_partners, key=lambda x: x[1])
-                    partner, dist = future_partners[0]
-                    
-                    # If partner already placed, drift towards them (but not aggressively)
-                    if partner in final_target_positions and dist <= 3:
-                        partner_pos = final_target_positions[partner]
-                        # Find available spot closest to partner (attraction)
-                        best_pos = min(available_positions, key=lambda p: euclid_dist(p, partner_pos))
-                    else:
-                        # Default: stay near center of mass
-                        best_pos = min(available_positions, key=lambda p: euclid_dist(p, center_of_mass))
-                else:
-                    # No future partner info, use center of mass
-                    best_pos = min(available_positions, key=lambda p: euclid_dist(p, center_of_mass))
-                
+
+                best_pos = _pick_idle_position(
+                    qubit=qubit,
+                    available_positions=available_positions,
+                    current_qubit_positions=current_qubit_positions,
+                    final_target_positions=final_target_positions,
+                    center_of_mass=center_of_mass,
+                    current_future_partners=current_future_partners,
+                    options=options,
+                    rng=rng,
+                    max_partner_dist=3,
+                    is_evicted=False,
+                )
+                if best_pos is None:
+                    break
+
                 final_target_positions[qubit] = best_pos
                 available_positions.remove(best_pos)
                 instructions_for_this_step.append(f"  PLACE idle qubit {qubit} at position {best_pos}")
@@ -454,7 +661,7 @@ def generate_hardware_instructions(time_series_table, canonical_mapping, busiest
                 if current_pos in active_qubit_targets.values(): evicted_qubits.add(q)
                 else: final_target_positions[q] = current_pos
             
-            # --- Park evicted qubits (Smart parking using right-filled table) ---
+            # --- Park evicted qubits (toggleable) ---
             if evicted_qubits:
                 all_grid_pos = set((r, c) for r in range(R) for c in range(C))
                 available_parking_spots = list(all_grid_pos - set(final_target_positions.values()))
@@ -465,34 +672,22 @@ def generate_hardware_instructions(time_series_table, canonical_mapping, busiest
                     evicted_list = list(evicted_qubits)
                     for qubit in evicted_list:
                         if not available_parking_spots: break
-                        
-                        # Check if this qubit has near-future partners
-                        future_partners = current_future_partners.get(qubit, [])
-                        
-                        if future_partners:
-                            # Sort by distance
-                            future_partners = sorted(future_partners, key=lambda x: x[1])
-                            partner, dist = future_partners[0]
-                            
-                            # Only drift towards partner if it's very near future (dist <= 2)
-                            if partner in final_target_positions and dist <= 2:
-                                partner_pos = final_target_positions[partner]
-                                # Weighted cost: stay near current + slight drift to partner
-                                best_spot = min(available_parking_spots, key=lambda spot: 
-                                    euclid_dist(current_qubit_positions[qubit], spot) + 
-                                    euclid_dist(spot, partner_pos)
-                                )
-                            else:
-                                # Too far future, just park nearby
-                                best_spot = min(available_parking_spots, key=lambda spot: 
-                                    euclid_dist(current_qubit_positions[qubit], spot)
-                                )
-                        else:
-                            # No future info, park nearby
-                            best_spot = min(available_parking_spots, key=lambda spot: 
-                                euclid_dist(current_qubit_positions[qubit], spot)
-                            )
-                        
+
+                        best_spot = _pick_idle_position(
+                            qubit=qubit,
+                            available_positions=available_parking_spots,
+                            current_qubit_positions=current_qubit_positions,
+                            final_target_positions=final_target_positions,
+                            center_of_mass=center_of_mass,
+                            current_future_partners=current_future_partners,
+                            options=options,
+                            rng=rng,
+                            max_partner_dist=2,
+                            is_evicted=True,
+                        )
+                        if best_spot is None:
+                            break
+
                         final_target_positions[qubit] = best_spot
                         available_parking_spots.remove(best_spot)
 
@@ -508,3 +703,8 @@ def generate_hardware_instructions(time_series_table, canonical_mapping, busiest
         hardware_instructions.append("\n".join(instructions_for_this_step))
 
     return hardware_instructions
+
+
+# TODO: use r_int distance instead of adjacent for adjacency checks in the above functions
+# TODO: use the distance from the right-filled table, like the 0, 1, 2 in C0, C1, C2...# TODO: add the apart condition and use that too
+# TODO: add fidelity realistic in dasatom also

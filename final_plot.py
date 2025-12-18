@@ -3,6 +3,8 @@ import matplotlib.pyplot as plt
 import os
 import numpy as np
 import re
+import argparse
+import glob
 from typing import Optional
 
 # Try optional Plotly import for interactive plots
@@ -15,27 +17,45 @@ except Exception:
 
 # Define the CSV files for each category
 qft_files = {
-    'Original': 'qft_compiler_results_original.csv',
-    'O1': 'qft_compiler_results_o1.csv',
-    'O2': 'qft_compiler_results_o2.csv',
-    'O3': 'qft_compiler_results_o3.csv',
-    'Final': 'qft_compiler_results_final.csv'
+    # 'Original': 'qft_compiler_results_original.csv',
+    # 'O1': 'qft_compiler_results_o1.csv',
+    # 'O2': 'qft_compiler_results_o2.csv',
+    # 'O3': 'qft_compiler_results_o3.csv',
+    'Final': 'qft_compiler_results_final2.csv',
+    'Final_newparam_anticrowd': 'qft_compiler_results_final_newparam_anticrowd.csv',
+    'newparam_right_filled_dynamic_layout': 'qft_compiler_results_newparam_right_filled_dynamic_layout.csv',
+    'newparam_right_filled_dynamic_layout2': 'qft_compiler_results_newparam_right_filled_dynamic_layout2.csv',
+    # 'Final_1': 'qft_compiler_results_final3.csv'
 }
 
 tetris_files = {
-    'Original': 'tetris_compiler_results_original.csv',
-    'O1': 'tetris_compiler_results_o1.csv',
-    'O2': 'tetris_compiler_results_o2.csv',
-    'O3': 'tetris_compiler_results_o3.csv',
-    'Final': 'tetris_compiler_results_final.csv'
+    # 'Original': 'tetris_compiler_results_original.csv',
+    # 'O1': 'tetris_compiler_results_o1.csv',
+    # 'O2': 'tetris_compiler_results_o2.csv',
+    # 'O3': 'tetris_compiler_results_o3.csv',
+    'Final': 'tetris_compiler_results_final2.csv',
+    'Final_newparam_anticrowd': 'tetris_compiler_results_final_newparam_anticrowd.csv',
+    'newparam_right_filled_dynamic_layout': 'tetris_compiler_results_newparam_right_filled_dynamic_layout.csv',
+    'newparam_right_filled_dynamic_layout2': 'tetris_compiler_results_newparam_right_filled_dynamic_layout2.csv',
+    # 'Final_1': 'tetris_compiler_results_final3.csv'
 }
 
-# Directory for CSV files
-csv_dir = '.'  # Current directory since script is in .venv
-output_dir = 'plots'
-os.makedirs(output_dir, exist_ok=True)
-interactive_output_dir = os.path.join(output_dir, 'interactive')
-os.makedirs(interactive_output_dir, exist_ok=True)
+# Ladder ordering (variant names produced by benchmark_runner_v2.py)
+LADDER_ORDER = [
+    "1_all_random",
+    "2_greedy_nearest_idle_parking",
+    "3_hungarian",
+    "4_CoM_subset",
+    "5_rft_idle_parking",
+    "6_dynamic_slot_0q_move",
+    "7_dynamic_slot_01q_move",
+    "8_optimized_eviction",
+    # "9_rft_hungarian_bias",
+]
+
+def pretty_ladder_label(variant: str) -> str:
+    # Keep labels stable and readable in legends
+    return variant
 
 # Optional Excel summary files
 qft_summary_excel = 'qft_summary.xlsx'
@@ -55,11 +75,42 @@ def load_data(files_dict, csv_dir):
     data_dict = {}
     for name, file in files_dict.items():
         filepath = os.path.join(csv_dir, file)
+        if not os.path.exists(filepath):
+            print(f"Warning: missing CSV: {filepath}")
+            continue
         df = pd.read_csv(filepath)
         # Ensure fidelity columns exist if a single 'Fidelity' is provided
         df = ensure_fidelity_columns(df)
         data_dict[name] = df
     return data_dict
+
+
+def load_ladder_files(dataset: str, csv_dir: str) -> dict:
+    """Return a {label: filename} dict for ladder CSV outputs."""
+    pattern = os.path.join(csv_dir, f"{dataset}_ladder_*.csv")
+    files = sorted(glob.glob(pattern))
+    if not files:
+        print(f"Warning: no ladder CSVs found for '{dataset}' (pattern: {pattern})")
+        return {}
+
+    # Map variant -> filename
+    variant_to_file = {}
+    for fp in files:
+        base = os.path.basename(fp)
+        # {dataset}_ladder_{variant}.csv
+        if not base.startswith(f"{dataset}_ladder_") or not base.endswith(".csv"):
+            continue
+        variant = base[len(f"{dataset}_ladder_") : -len(".csv")]
+        variant_to_file[variant] = base
+
+    # Order by ladder order then append any extras
+    out = {}
+    for v in LADDER_ORDER:
+        if v in variant_to_file:
+            out[pretty_ladder_label(v)] = variant_to_file[v]
+    for v in sorted(set(variant_to_file.keys()) - set(LADDER_ORDER)):
+        out[pretty_ladder_label(v)] = variant_to_file[v]
+    return out
 
 def naturalize_series(s: pd.Series) -> pd.Series:
     """Return a series transformed for natural sorting (qft1, qft2, qft10)."""
@@ -75,8 +126,8 @@ def ensure_fidelity_columns(df: pd.DataFrame) -> pd.DataFrame:
     if 'Fidelity' in df.columns:
         if 'Fidelity (DasAtom Model)' not in df.columns:
             df['Fidelity (DasAtom Model)'] = df['Fidelity']
-        if 'Fidelity (Realistic)' not in df.columns:
-            df['Fidelity (Realistic)'] = df['Fidelity']
+        # if 'Fidelity (Realistic)' not in df.columns:
+        #     df['Fidelity (Realistic)'] = df['Fidelity']
     return df
 
 def plot_feature(data_dict, feature, category_name, output_dir):
@@ -124,7 +175,7 @@ def plot_feature(data_dict, feature, category_name, output_dir):
     
     # Save plot
     safe_filename = feature.replace(' ', '_').replace('(', '').replace(')', '')
-    output_path = os.path.join(output_dir, f'{category_name.lower()}_{safe_filename}.png')
+    output_path = os.path.join(output_dir, f'{category_name.lower()}_{safe_filename}.pdf')
     plt.savefig(output_path, dpi=300, bbox_inches='tight')
     plt.close()
     print(f'Saved: {output_path}')
@@ -185,39 +236,62 @@ def plot_feature_interactive(data_dict, feature, category_name, output_dir_html)
         print(f"Warning: Failed to save interactive plot {output_path}: {e}")
 
 def main():
-    print("Loading QFT data...")
-    qft_data = load_data(qft_files, csv_dir)
-    # Append QFT summary from Excel if present
-    qft_excel_path = os.path.join(csv_dir, qft_summary_excel)
-    if os.path.exists(qft_excel_path):
-        try:
-            qft_summary_df = pd.read_excel(qft_excel_path)
-            qft_data['Summary'] = ensure_fidelity_columns(qft_summary_df)
-        except Exception as e:
-            print(f"Warning: Failed to load {qft_excel_path}: {e}")
-    
-    print("Loading Tetris data...")
-    tetris_data = load_data(tetris_files, csv_dir)
-    # Append Tetris summary from Excel if present
-    tetris_excel_path = os.path.join(csv_dir, tetris_summary_excel)
-    if os.path.exists(tetris_excel_path):
-        try:
-            tetris_summary_df = pd.read_excel(tetris_excel_path)
-            tetris_data['Summary'] = ensure_fidelity_columns(tetris_summary_df)
-        except Exception as e:
-            print(f"Warning: Failed to load {tetris_excel_path}: {e}")
-    
-    print("\nGenerating QFT plots...")
-    for feature in features_to_plot:
-        plot_feature(qft_data, feature, 'QFT', output_dir)
-        plot_feature_interactive(qft_data, feature, 'QFT', interactive_output_dir)
-    
-    print("\nGenerating Tetris plots...")
-    for feature in features_to_plot:
-        plot_feature(tetris_data, feature, 'Tetris', output_dir)
-        plot_feature_interactive(tetris_data, feature, 'Tetris', interactive_output_dir)
-    
-    print(f"\nAll plots saved to '{output_dir}' directory!")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--csv-dir", type=str, default=".")
+    parser.add_argument("--mode", type=str, choices=["legacy", "ladder", "both"], default="both")
+    parser.add_argument("--datasets", type=str, choices=["qft", "tetris", "both"], default="both")
+    parser.add_argument("--output-dir", type=str, default=None)
+    args = parser.parse_args()
+
+    csv_dir = args.csv_dir
+    out_dir = args.output_dir or (
+        "plots_ladder" if args.mode == "ladder" else "plots_right_filled_dynamic_layout2"
+    )
+    os.makedirs(out_dir, exist_ok=True)
+    interactive_output_dir = os.path.join(out_dir, "interactive")
+    os.makedirs(interactive_output_dir, exist_ok=True)
+
+    def build_files(dataset: str) -> dict:
+        files = {}
+        if args.mode in ("legacy", "both"):
+            files.update(qft_files if dataset == "qft" else tetris_files)
+        if args.mode in ("ladder", "both"):
+            files.update(load_ladder_files(dataset, csv_dir))
+        return files
+
+    if args.datasets in ("qft", "both"):
+        print("Loading QFT data...")
+        qft_data = load_data(build_files("qft"), csv_dir)
+        qft_excel_path = os.path.join(csv_dir, qft_summary_excel)
+        if os.path.exists(qft_excel_path):
+            try:
+                qft_summary_df = pd.read_excel(qft_excel_path)
+                qft_data["DasAtom"] = ensure_fidelity_columns(qft_summary_df)
+            except Exception as e:
+                print(f"Warning: Failed to load {qft_excel_path}: {e}")
+
+        print("\nGenerating QFT plots...")
+        for feature in features_to_plot:
+            plot_feature(qft_data, feature, "QFT", out_dir)
+            plot_feature_interactive(qft_data, feature, "QFT", interactive_output_dir)
+
+    if args.datasets in ("tetris", "both"):
+        print("Loading Tetris data...")
+        tetris_data = load_data(build_files("tetris"), csv_dir)
+        tetris_excel_path = os.path.join(csv_dir, tetris_summary_excel)
+        if os.path.exists(tetris_excel_path):
+            try:
+                tetris_summary_df = pd.read_excel(tetris_excel_path)
+                tetris_data["DasAtom"] = ensure_fidelity_columns(tetris_summary_df)
+            except Exception as e:
+                print(f"Warning: Failed to load {tetris_excel_path}: {e}")
+
+        print("\nGenerating Tetris plots...")
+        for feature in features_to_plot:
+            plot_feature(tetris_data, feature, "Tetris", out_dir)
+            plot_feature_interactive(tetris_data, feature, "Tetris", interactive_output_dir)
+
+    print(f"\nAll plots saved to '{out_dir}' directory!")
 
 if __name__ == '__main__':
     main()

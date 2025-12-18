@@ -287,14 +287,17 @@ def main_experiment(circuit_folder_path: str, dataset: str, limit: Optional[int]
         ]
 
         df = df[report_columns]
-        out_csv = f"{dataset}_ladder_{variant_name}.csv"
+        # Ensure a dedicated results directory for CSV outputs
+        results_root = os.path.join("results", f"{dataset}_ladder")
+        os.makedirs(results_root, exist_ok=True)
+        out_csv = os.path.join(results_root, f"{dataset}_ladder_{variant_name}.csv")
         df.to_csv(out_csv, index=False)
         print(f"✓ Results saved to {out_csv}")
         print(f"✓ Hardware instructions saved to '{instructions_dir}'")
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument("--folder", type=str, default="../dasatom/DasAtom-main/Data/qiskit-bench/qft/qft_small")
+    parser.add_argument("--folder", type=str, default="dasatom/DasAtom-main/Data/qiskit-bench/qft/qft_small")
     parser.add_argument("--dataset", type=str, default="qft")
     parser.add_argument("--limit", type=int, default=None)
     args = parser.parse_args()

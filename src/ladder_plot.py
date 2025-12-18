@@ -152,11 +152,11 @@ def plot_mean_line_by_variant(
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", type=str, required=True, help="e.g. qft or tetris")
-    parser.add_argument("--csv-dir", type=str, default=".")
+    parser.add_argument("--csv-dir", type=str, default="results/qft_ladder")
     parser.add_argument("--out-dir", type=str, default=None)
     args = parser.parse_args()
 
-    out_dir = args.out_dir or f"plots_{args.dataset}_ladder"
+    out_dir = args.out_dir or os.path.join("plots", f"{args.dataset}_ladder")
     os.makedirs(out_dir, exist_ok=True)
 
     data = load_ladder_csvs(args.dataset, args.csv_dir)

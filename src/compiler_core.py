@@ -333,7 +333,7 @@ def generate_hardware_instructions(
 
         # --- PHASE 1: WISHLIST GENERATION ---
         # Priority 0: Already adjacent (stay put)
-        # Priority 1: Can become adjacent with 1-step move
+        # Priority 1: Can become adjacent with 1-qubit move
         # Priority 2: Needs full routing (fallback)
         wishlist_slots = []  # (priority, slot_coords, pair_index, move_dict)
         # move_dict: {qubit_id: target_pos} for qubits that need to move
@@ -382,7 +382,7 @@ def generate_hardware_instructions(
             # If neither worked, it falls to Priority 2 (implicit, handled later)
 
         # --- PHASE 2: GREEDY VALIDATION ---
-        # Sort by priority: 0 (Stay) -> 1 (Move 1 step)
+        # Sort by priority: 0 (Stay) -> 1 (Move 1 qubit)
         wishlist_slots.sort(key=lambda x: x[0])
         
         accepted_dynamic_slots = []  # List of slot coords

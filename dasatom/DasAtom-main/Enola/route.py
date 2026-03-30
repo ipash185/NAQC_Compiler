@@ -165,10 +165,14 @@ class QuantumRouter:
         """
         Process all embeddings to resolve movements and update the program.
         """
+        print(f"        [+] Routing: Processing {len(self.embeddings)-1} embedding transitions...")
         for current_pos in range(len(self.embeddings) - 1):
+            if current_pos % 5 == 0 or current_pos == len(self.embeddings) - 2:
+                print(f"            Transition {current_pos+1}/{len(self.embeddings)-1}...", end='\r', flush=True)
             movements = self.resolve_movements(current_pos)
             assert len(movements) > 0, "there should be some movements between embeddings"
             self.movement_list.append(movements)
+        print()
 
     def solve_violations(self, movements, violations, sorted_keys):
         """
@@ -250,10 +254,14 @@ class QuantumRouter:
         list[tuple[int, int]]: list of violations.
         """
         violations = []
-        for i in range(len(sorted_movements)):
+        total_mov = len(sorted_movements)
+        for i in range(total_mov):
+            if total_mov > 50 and i % 10 == 0:
+                 print(f"                Check violations: {i}/{total_mov}...", end='\r', flush=True)
             for j in range(i + 1, len(sorted_movements)):
                 if not compatible_2D(remained_mov_map[sorted_movements[i]], remained_mov_map[sorted_movements[j]]):
                     violations.append((sorted_movements[i], sorted_movements[j]))
+        if total_mov > 50: print()
         return violations
 
     def run(self) -> None:

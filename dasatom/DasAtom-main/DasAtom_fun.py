@@ -76,7 +76,10 @@ def partition_from_DAG(dag, coupling_graph):
     num_of_gate = 0
     last_index = 0
     partition_gates = []
+    print(f"        [+] Partitioning: Processing {len(gate_layer_list)} layers...")
     for i in range(len(gate_layer_list)):
+        if i % 10 == 0 or i == len(gate_layer_list) - 1:
+            print(f"            Layer {i+1}/{len(gate_layer_list)} (Current partitions: {len(partition_gates)})", end='\r', flush=True)
         #print(i)
         #print(last_index)
         merge_gates = sum(gate_layer_list[last_index:i+1], [])
@@ -104,6 +107,7 @@ def partition_from_DAG(dag, coupling_graph):
             if i == len(gate_layer_list) - 1:
                 merge_gates = sum(gate_layer_list[last_index: i+1], [])
                 partition_gates.append(merge_gates)
+    print() # Newline after loop
 
     return partition_gates
 
@@ -163,7 +167,10 @@ def map2list(mapping, num_q):
 def complete_mapping(i, embeddings, indices, coupling_graph):
     cur_map = embeddings[i]
     unoccupied = [value for value in coupling_graph.nodes() if value not in cur_map]
-    for index in indices:
+    total_to_complete = len(indices)
+    for idx_count, index in enumerate(indices):
+        if idx_count % 5 == 0 or idx_count == total_to_complete - 1:
+             print(f"            Qubit {idx_count+1}/{total_to_complete}...", end='\r', flush=True)
         flag = False
         if i != 0:  #If pre_map is not empty
             if embeddings[i-1][index] in unoccupied:
@@ -393,7 +400,9 @@ def get_embeddings(partition_gates, coupling_graph, num_q, arch_size, Rb, initia
     if initial_mapping:
         embeddings.append(initial_mapping)
         begin_index = 1
+    print(f"        [+] Searching: {len(partition_gates)} partitions...")
     for i in range(begin_index, len(partition_gates)):
+        print(f"            Partition {i+1}/{len(partition_gates)}...", end='\r', flush=True)
         tmp_graph = nx.Graph()
         tmp_graph.add_edges_from(partition_gates[i])
         if not rx_is_subgraph_iso(coupling_graph, tmp_graph):
@@ -402,11 +411,15 @@ def get_embeddings(partition_gates, coupling_graph, num_q, arch_size, Rb, initia
         next_embedding = get_rx_one_mapping(tmp_graph, coupling_graph)
         next_embedding = map2list(next_embedding,num_q)
         embeddings.append(next_embedding)
+    print()
 
+    print(f"        [+] Completing missing qubits in mappings...")
     for i in range(begin_index, len(embeddings)):
         indices = [index for index, value in enumerate(embeddings[i]) if value == -1]
         if indices:
+            print(f"            Mapping {i+1}/{len(embeddings)}...")
             embeddings[i] = complete_mapping(i, embeddings, indices, coupling_graph)
+            print() # Newline after each complete_mapping
 
     return embeddings, extend_position
 

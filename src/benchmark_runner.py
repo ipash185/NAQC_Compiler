@@ -1,7 +1,8 @@
-# benchmark_runner.py (Corrected to pass 'physical_layout')
+﻿# benchmark_runner.py (Corrected to pass 'physical_layout')
 
 import os
 import time
+import math
 import pandas as pd
 import numpy as np
 import re
@@ -14,7 +15,8 @@ from qiskit.compiler import transpile
 from compiler_core import (
     analyze_qasm_file, find_busiest_timestamp, sample_max_parallel,
     create_initial_mapping, generate_hardware_instructions,
-    CompilerOptions, AssignmentMode, IdleParkingMode, CandidateSlotsMode
+    CompilerOptions, AssignmentMode, IdleParkingMode, CandidateSlotsMode,
+    GridCapacityError
 )
 
 
@@ -28,41 +30,32 @@ def preprocess_circuit(transpiled_circuit: QuantumCircuit):
     return preprocessed_circuit
 
 def calculate_dasatom_metrics(final_instructions, transpiled_circuit, preprocessed_circuit):
+    from dasatom_instruction_converter import analyze_converted_instructions, _compute_fidelity_from_counts, FidelityParams
+    
     num_qubits = transpiled_circuit.num_qubits
     num_cz_gates = transpiled_circuit.count_ops().get('cz', 0)
-    params_optimistic = {"T2": 1.5e6, "f_cz": 0.995, "f_trans": 1.0, "t_cz": 0.2, "t_trans": 20, "v": 0.55, "d_atom": 3.0}
-    params_realistic = {**params_optimistic, "f_trans": 0.999}
+    
+    params_optimistic = FidelityParams(T2=1.5e6, f_cz=0.995, f_trans=1.0, t_cz=0.2, t_trans=20, v=0.55, d_atom=3.0)
+    params_realistic = FidelityParams(T2=1.5e6, f_cz=0.995, f_trans=0.999, t_cz=0.2, t_trans=20, v=0.55, d_atom=3.0)
 
-    # --- Calculation Logic (no changes here) ---
-    h_depth = 0; s_shuttle_count = 0; num_movement_ops = 0; D_total_max_dist = 0.0
-    for step in final_instructions:
-        if "[EXECUTE" in step: h_depth += 1
-        if "[SHUTTLING]" in step:
-            shuttles_in_step = re.findall(r"SHUTTLE qubit \d+ from \((.*?)\) to \((.*?)\)", step)
-            if not shuttles_in_step: continue
-            num_movement_ops += 1; max_dist_in_step = 0.0
-            for start_str, target_str in shuttles_in_step:
-                s_shuttle_count += 1
-                start_coords = [float(c.strip()) for c in start_str.split(',')]; target_coords = [float(c.strip()) for c in target_str.split(',')]
-                dist = np.sqrt((start_coords[0] - target_coords[0])**2 + (start_coords[1] - target_coords[1])**2) * params_optimistic["d_atom"]
-                if dist > max_dist_in_step: max_dist_in_step = dist
-            D_total_max_dist += max_dist_in_step
-    t_move = (num_movement_ops * 4 * params_optimistic["t_trans"]) + (D_total_max_dist / params_optimistic["v"])
-    T_total_time = (h_depth * params_optimistic["t_cz"]) + t_move
-    T_idle = (num_qubits * T_total_time) - (num_cz_gates * params_optimistic["t_cz"])
-    num_transfers = num_movement_ops * 4
-    fidelity_optimistic = np.exp(-T_idle / params_optimistic["T2"]) * (params_optimistic["f_cz"] ** num_cz_gates) * (params_optimistic["f_trans"] ** num_transfers)
-    fidelity_realistic = np.exp(-T_idle / params_realistic["T2"]) * (params_realistic["f_cz"] ** num_cz_gates) * (params_realistic["f_trans"] ** num_transfers)
-    movement_fidelity = np.exp(-t_move / params_optimistic["T2"])
+    text = "\n".join(final_instructions)
+    stats = analyze_converted_instructions(text, d_atom=params_optimistic.d_atom)
+
+    dasatom_metrics = _compute_fidelity_from_counts(
+        num_qubits=num_qubits,
+        num_cz_gates=num_cz_gates,
+        num_gate_cycles=stats["Num Gate Cycles"],
+        num_movement_ops=stats["Num Movement Ops"],
+        total_move_distance=stats["Total Move Distance"],
+        num_moves=stats["Num Moves"],
+        params_optimistic=params_optimistic,
+        params_realistic=params_realistic,
+    )
+
     return {
         "Circuit Depth": preprocessed_circuit.depth(),
-        "Fidelity (DasAtom Model)": fidelity_optimistic,
-        "Fidelity (Realistic)": fidelity_realistic,
-        "Movement Fidelity": movement_fidelity, "Num Movement Ops": num_movement_ops,
-        "Num Transferred Qubits": num_transfers, "Num Moves": s_shuttle_count, "Total Move Distance": D_total_max_dist,
-        "Num Gate Cycles": h_depth, "Total_T (us)": T_total_time, "Idle Time (us)": T_idle
+        **dasatom_metrics
     }
-
 def run_benchmark(qasm_file_path, R, C, r_int, r_blk, physical_layout, options: CompilerOptions):
     print(f"  Processing {os.path.basename(qasm_file_path)} [{options}]...")
     original_circuit = QuantumCircuit.from_qasm_file(qasm_file_path)
@@ -80,22 +73,29 @@ def run_benchmark(qasm_file_path, R, C, r_int, r_blk, physical_layout, options: 
     _, time_series, num_qubits = analyze_qasm_file("temp_preprocessed.qasm")
     if time_series is None or time_series.empty: 
         os.remove("temp_preprocessed.qasm"); return None
+    
     busiest_timestamp, busiest_pairs = find_busiest_timestamp(time_series)
     
     canonical_mapping = create_initial_mapping(busiest_pairs, physical_layout)
     
     # Pass layout and blockade radius to compiler
-    final_instructions = generate_hardware_instructions(
-        time_series,
-        canonical_mapping,
-        busiest_pairs,
-        num_qubits,
-        R,
-        C,
-        physical_layout,
-        r_blk,
-        options=options,
-    )
+    try:
+        final_instructions = generate_hardware_instructions(
+            time_series,
+            canonical_mapping,
+            busiest_pairs,
+            num_qubits,
+            R,
+            C,
+            physical_layout,
+            r_blk,
+            r_int,
+            options=options,
+        )
+    except GridCapacityError as e:
+        print(f"    [SKIP] {e}")
+        os.remove("temp_preprocessed.qasm")
+        return None
     
     end_time = time.time()
     os.remove("temp_preprocessed.qasm")
@@ -198,108 +198,152 @@ def ladder_variants() -> dict:
             random_seed=base.random_seed,
             evicted_park_closest_to_partner=True,
         ),
-        # "9_rft_hungarian_bias": CompilerOptions(
-        #     variant_name="9_rft_hungarian_bias",
-        #     enable_keep_adjacent=base.enable_keep_adjacent,
-        #     enable_one_step_move=base.enable_one_step_move,
-        #     candidate_slots_mode=base.candidate_slots_mode,
-        #     pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
-        #     assignment_mode=base.assignment_mode,
-        #     idle_parking_mode=base.idle_parking_mode,
-        #     random_seed=base.random_seed,
-        #     enable_rft_hungarian_bias=True,
-        # ),
     }
 
 
-def main_experiment(circuit_folder_path: str, dataset: str, limit: Optional[int] = None):
+def main_experiment(
+    circuit_folder_path: str,
+    dataset: str,
+    limit: Optional[int] = None,
+    *,
+    r_int_values: Optional[list[int]] = None,
+    selected_variants: Optional[list[str]] = None,
+    r_blk: int = 4,
+    grid_size_override: Optional[int] = None,
+    dynamic_grid: bool = False,
+):
     if not os.path.isdir(circuit_folder_path):
         print(f"Error: Directory '{circuit_folder_path}' not found."); return
-    R, C, r_int, r_blk = 15, 15, 2, 4
-
-    # Generate single optimized layout ONCE for fair comparisons across variants
-    _, physical_layout = sample_max_parallel(R, C, r_int, r_blk, m=100)
-
-    variants = ladder_variants()
     
-    # Create instructions output directory
-    instructions_root = os.path.join("instruction_logs", f"{dataset}_ladder")
-    os.makedirs(instructions_root, exist_ok=True)
+    # Base grid size (may be overwritten if dynamic_grid is False)
+    if grid_size_override:
+        init_R, init_C = grid_size_override, grid_size_override
+    else:
+        init_R, init_C = 11, 11
 
-    # Prepare file list
-    qasm_files = [
-        os.path.join(circuit_folder_path, fn)
-        for fn in sorted(os.listdir(circuit_folder_path))
-        if fn.endswith(".qasm")
-    ]
-    if limit is not None:
-        qasm_files = qasm_files[: max(0, int(limit))]
-
-    if not qasm_files:
-        print("No valid .qasm files found.")
-        return
-
-    for variant_name, options in variants.items():
-        print(f"\n=== Running variant: {variant_name} ===")
-        results = []
-        instructions_dir = os.path.join(instructions_root, variant_name)
-        os.makedirs(instructions_dir, exist_ok=True)
+    if r_int_values is None:
+        r_int_values = [2]
     
-        for qasm_path in qasm_files:
-            filename = os.path.basename(qasm_path)
-            stats = run_benchmark(qasm_path, R, C, r_int, r_blk, physical_layout, options)
-            if not stats:
-                continue
+    for r_int in r_int_values:
+        print(f"\n\n##################################################")
+        print(f"### RUNNING EXPERIMENT WITH r_int = {r_int} ###")
+        print(f"##################################################\n")
 
-            # Save hardware instructions for this circuit
-            if "instructions" in stats and stats["instructions"]:
-                circuit_name = os.path.splitext(filename)[0]
-                instruction_file = os.path.join(instructions_dir, f"{circuit_name}_instructions.txt")
-                with open(instruction_file, "w") as f:
-                    f.write("\n".join(stats["instructions"]))
-
-            results.append(stats)
-
-        if not results:
-            print(f"No valid .qasm files processed for {variant_name}.")
-            continue
-
-        df = pd.DataFrame(results)
-        df["Num Partitions"] = df["Num Gate Cycles"]
-        report_columns = [
-            "Variant",
-            "QASM File",
-            "Num Qubit",
-            "Num CZ Gates",
-            "Circuit Depth",
-            "Fidelity (DasAtom Model)",
-            "Fidelity (Realistic)",
-            "Movement Fidelity",
-            "Num Movement Ops",
-            "Num Transferred Qubits",
-            "Num Moves",
-            "Total Move Distance",
-            "Num Gate Cycles",
-            "Num Partitions",
-            "Elapsed Time (s)",
-            "Total_T (us)",
-            "Idle Time (us)",
+        variants = ladder_variants()
+        if selected_variants:
+            variants = {k: v for k, v in variants.items() if k in set(selected_variants)}
+        
+        instructions_root = os.path.join("instruction_logs", f"{dataset}_ladder_rint{r_int}")
+        os.makedirs(instructions_root, exist_ok=True)
+    
+        qasm_files = [
+            os.path.join(circuit_folder_path, fn)
+            for fn in sorted(os.listdir(circuit_folder_path))
+            if fn.endswith(".qasm")
         ]
+        if limit is not None:
+            qasm_files = qasm_files[: max(0, int(limit))]
+    
+        if not qasm_files:
+            print("No valid .qasm files found.")
+            return
 
-        df = df[report_columns]
-        # Ensure a dedicated results directory for CSV outputs
-        results_root = os.path.join("results", f"{dataset}_ladder")
-        os.makedirs(results_root, exist_ok=True)
-        out_csv = os.path.join(results_root, f"{dataset}_ladder_{variant_name}.csv")
-        df.to_csv(out_csv, index=False)
-        print(f"✓ Results saved to {out_csv}")
-        print(f"✓ Hardware instructions saved to '{instructions_dir}'")
+        # Prepare a shared physical layout if grid is NOT dynamic
+        shared_layout = None
+        if not dynamic_grid:
+            _, shared_layout = sample_max_parallel(init_R, init_C, r_int, r_blk, m=100)
+
+        # --- Warm-up run ---
+        print(f"\n[WARM-UP] Processing {os.path.basename(qasm_files[0])}...")
+        warmup_options = list(variants.values())[0]
+        
+        # We need num_qubits for warm-up too if dynamic
+        if dynamic_grid:
+            qc_warm = QuantumCircuit.from_qasm_file(qasm_files[0])
+            n_warm = qc_warm.num_qubits
+            R_w = math.ceil(math.sqrt(n_warm))
+            _, w_layout = sample_max_parallel(R_w, R_w, r_int, r_blk, m=100)
+            run_benchmark(qasm_files[0], R_w, R_w, r_int, r_blk, w_layout, warmup_options)
+        else:
+            run_benchmark(qasm_files[0], init_R, init_C, r_int, r_blk, shared_layout, warmup_options)
+        print("[WARM-UP] Complete.\n")
+
+        for variant_name, options in variants.items():
+            print(f"\n=== Running variant: {variant_name} (r_int={r_int}) ===")
+            results = []
+            instructions_dir = os.path.join(instructions_root, variant_name)
+            os.makedirs(instructions_dir, exist_ok=True)
+        
+            for qasm_path in qasm_files:
+                filename = os.path.basename(qasm_path)
+                
+                if dynamic_grid:
+                    # Get qubit count to determine grid
+                    qc_tmp = QuantumCircuit.from_qasm_file(qasm_path)
+                    n_q = qc_tmp.num_qubits
+                    cur_R = math.ceil(math.sqrt(n_q))
+                    cur_C = cur_R
+                    print(f"    [Dynamic Grid] Using {cur_R}x{cur_C} for {n_q} qubits")
+                    _, cur_layout = sample_max_parallel(cur_R, cur_C, r_int, r_blk, m=100)
+                    stats = run_benchmark(qasm_path, cur_R, cur_C, r_int, r_blk, cur_layout, options)
+                else:
+                    stats = run_benchmark(qasm_path, init_R, init_C, r_int, r_blk, shared_layout, options)
+                
+                if not stats: continue
+    
+                if "instructions" in stats and stats["instructions"]:
+                    circuit_name = os.path.splitext(filename)[0]
+                    instruction_file = os.path.join(instructions_dir, f"{circuit_name}_instructions.txt")
+                    with open(instruction_file, "w") as f:
+                        f.write("\n".join(stats["instructions"]))
+    
+                results.append(stats)
+    
+            if not results: continue
+    
+            df = pd.DataFrame(results)
+            df["Num Partitions"] = df["Num Gate Cycles"]
+            report_columns = [
+                "Variant", "QASM File", "Num Qubit", "Num CZ Gates", "Circuit Depth",
+                "Fidelity (DasAtom Model)", "Fidelity (Realistic)", "Movement Fidelity",
+                "Num Movement Ops", "Num Transferred Qubits", "Num Moves", "Total Move Distance",
+                "Num Gate Cycles", "Num Partitions", "Elapsed Time (s)", "Total_T (us)", "Idle Time (us)",
+            ]
+    
+            df = df[report_columns]
+            results_root = os.path.join("results", f"{dataset}_ladder_rint{r_int}")
+            os.makedirs(results_root, exist_ok=True)
+            out_csv = os.path.join(results_root, f"{dataset}_ladder_{variant_name}.csv")
+            df.to_csv(out_csv, index=False)
+            print(f"[OK] Results saved to {out_csv}")
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument("--folder", type=str, default="dasatom/DasAtom-main/Data/qiskit-bench/qft/qft_small")
     parser.add_argument("--dataset", type=str, default="qft")
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--r-ints", type=str, default=None)
+    parser.add_argument("--variants", type=str, default=None)
+    parser.add_argument("--r-blk", type=int, default=4)
+    parser.add_argument("--grid-size", type=int, default=None)
+    parser.add_argument("--dynamic-grid", action="store_true", help="Use sqrt(n)xsqrt(n) grid per circuit.")
     args = parser.parse_args()
 
-    main_experiment(args.folder, dataset=args.dataset, limit=args.limit)
+    r_int_values = None
+    if args.r_ints:
+        r_int_values = [int(x.strip()) for x in args.r_ints.split(",") if x.strip()]
+
+    selected_variants = None
+    if args.variants:
+        selected_variants = [x.strip() for x in args.variants.split(",") if x.strip()]
+
+    main_experiment(
+        args.folder,
+        dataset=args.dataset,
+        limit=args.limit,
+        r_int_values=r_int_values,
+        selected_variants=selected_variants,
+        r_blk=args.r_blk,
+        grid_size_override=args.grid_size,
+        dynamic_grid=args.dynamic_grid,
+    )

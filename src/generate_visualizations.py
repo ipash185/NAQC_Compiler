@@ -201,7 +201,7 @@ class QubitMovementVisualizer:
         
         for instruction in self.instructions:
             # Detect timestamp
-            timestamp_match = re.search(r'--- Processing (Time \d+) ---', instruction)
+            timestamp_match = re.search(r'--- Processing (.*?) ---', instruction)
             if timestamp_match:
                 current_timestamp = timestamp_match.group(1)
                 current_layout_slots = []  # Reset layout for new timestamp

@@ -19,6 +19,15 @@ LADDER_ORDER = [
     # "9_rft_hungarian_bias",
 ]
 
+def pretty_name(variant: str) -> str:
+    """Convert variant names to display names."""
+    name_mapping = {
+        "4_CoM_subset": "Method A",
+        "8_optimized_eviction": "Method B",
+        "DasAtom": "DasAtom",
+    }
+    return name_mapping.get(variant, variant)
+
 FEATURES_TO_PLOT = [
     "Num CZ Gates",
     "Circuit Depth",
@@ -56,18 +65,50 @@ def load_ladder_csvs(dataset: str, csv_dir: str) -> Dict[str, pd.DataFrame]:
         variant = base[len(f"{dataset}_ladder_") : -len(".csv")]
         df = pd.read_csv(fp)
         out[variant] = df
+    
+    # Try to load DasAtom data
+    dasatom_csv = os.path.join(csv_dir, f"dasatom_{dataset}_results.csv")
+    if os.path.exists(dasatom_csv):
+        try:
+            dasatom_df = pd.read_csv(dasatom_csv)
+            out["DasAtom"] = dasatom_df
+            print(f"Loaded DasAtom data from: {dasatom_csv}")
+        except Exception as e:
+            print(f"Warning: Failed to load DasAtom CSV {dasatom_csv}: {e}")
+    
+    # Try to load Enola data
+    enola_csv = os.path.join(csv_dir, f"enola_{dataset}_results.csv")
+    if os.path.exists(enola_csv):
+        try:
+            enola_df = pd.read_csv(enola_csv)
+            out["Enola"] = enola_df
+            print(f"Loaded Enola data from: {enola_csv}")
+        except Exception as e:
+            print(f"Warning: Failed to load Enola CSV {enola_csv}: {e}")
+    
     return out
 
 
 def ensure_ladder_order(data: Dict[str, pd.DataFrame]) -> List[Tuple[str, pd.DataFrame]]:
     present = set(data.keys())
-    ordered = [(v, data[v]) for v in LADDER_ORDER if v in present]
-    missing = [v for v in LADDER_ORDER if v not in present]
-    extras = [v for v in data.keys() if v not in set(LADDER_ORDER)]
-    if missing:
-        print("Warning: missing variants:", ", ".join(missing))
+    
+    # DasAtom and Enola go first if present
+    ordered = []
+    if "DasAtom" in present:
+        ordered.append(("DasAtom", data["DasAtom"]))
+    if "Enola" in present:
+        ordered.append(("Enola", data["Enola"]))
+
+    # Then add variants in ladder order
+    ordered.extend([(v, data[v]) for v in LADDER_ORDER if v in present])
+    
+    special_variants = {"DasAtom", "Enola"}
+    missing = [v for v in LADDER_ORDER if v not in present and v not in special_variants]
+    extras = [v for v in data.keys() if v not in set(LADDER_ORDER) and v not in special_variants]
+    if missing and len(data) > 1:  # Only warn if we're expecting multiple variants
+        print("Info: variants not present:", ", ".join(missing))
     if extras:
-        print("Warning: extra variants (will be appended):", ", ".join(extras))
+        print("Info: extra variants (will be appended):", ", ".join(extras))
         ordered.extend([(v, data[v]) for v in sorted(extras)])
     return ordered
 
@@ -91,7 +132,7 @@ def plot_boxplots_by_variant(
         y = coerce_numeric(df, feature).dropna().to_numpy()
         if y.size == 0:
             continue
-        labels.append(variant)
+        labels.append(pretty_name(variant))
         values.append(y)
 
     if not values:
@@ -122,14 +163,16 @@ def plot_mean_line_by_variant(
 
     for variant, df in ordered:
         if feature not in df.columns:
+            print(f"  DEBUG: {variant} missing column '{feature}'")
             continue
         y = coerce_numeric(df, feature)
         y = y.dropna()
         if y.empty:
+            print(f"  DEBUG: {variant} has empty data for '{feature}'")
             continue
-        labels.append(variant)
+        labels.append(pretty_name(variant))
         means.append(float(y.mean()))
-        print(f"Mean {feature} for {variant}: {means[-1]:.4f}")
+        print(f"Mean {feature} for {pretty_name(variant)}: {means[-1]:.4f}")
 
     if not means:
         return
@@ -154,12 +197,32 @@ def main():
     parser.add_argument("--dataset", type=str, required=True, help="e.g. qft or tetris")
     parser.add_argument("--csv-dir", type=str, default="results/qft_ladder")
     parser.add_argument("--out-dir", type=str, default=None)
+    parser.add_argument("--variants", type=str, default=None, help="Comma-separated list of variants to include (e.g., 'DasAtom,4_CoM_subset,8_optimized_eviction')")
+    parser.add_argument("--qft-step", type=int, default=None, help="If set, only include qft_N where N is multiple of this step (e.g. 5 for qft_5,10,...). Max supported up to 60.")
     args = parser.parse_args()
 
     out_dir = args.out_dir or os.path.join("plots", f"{args.dataset}_ladder")
     os.makedirs(out_dir, exist_ok=True)
 
     data = load_ladder_csvs(args.dataset, args.csv_dir)
+    # Optional filter to only include qft circuits at a given step (e.g., 5)
+    if args.qft_step and args.dataset.lower() == "qft":
+        step = int(args.qft_step)
+        for k, df in list(data.items()):
+            if "QASM File" in df.columns:
+                nums = df["QASM File"].astype(str).str.extract(r"qft_(\d+)", expand=False)
+                nums = pd.to_numeric(nums, errors='coerce')
+                keep = (nums.notna()) & (nums % step == 0) & (nums >= step) & (nums <= 60)
+                data[k] = df[keep.fillna(False)].copy()
+            else:
+                data[k] = df
+    
+    # Filter variants if specified
+    if args.variants:
+        selected = [v.strip() for v in args.variants.split(',')]
+        data = {k: v for k, v in data.items() if k in selected}
+        print(f"Filtered to variants: {list(data.keys())}")
+    
     ordered = ensure_ladder_order(data)
 
     # Consistent ordering of circuits inside each CSV (not required for box/mean plots, but keeps sanity)

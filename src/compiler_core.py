@@ -24,6 +24,7 @@ class IdleParkingMode(str, Enum):
     RFT_GREEDY = "rft_greedy"           # current behavior
     GREEDY_NEAREST = "greedy_nearest"   # ignore RFT, park nearest empty
     RANDOM = "random"                  # random empty spot
+    PERIMETER = "perimeter"            # O4: park at boundary coordinates
 
 
 class CandidateSlotsMode(str, Enum):
@@ -59,6 +60,12 @@ class CompilerOptions:
     rft_hungarian_bias_weight: float = 0.3
     rft_hungarian_bias_max_time_dist: int = 3
 
+    # O6: DAG ASAP Packager
+    enable_asap_packager: bool = False
+
+    # Auto-Tuning Intelligence Engine
+    enable_auto_tuning: bool = False
+
     # Randomness control (used when assignment_mode or idle_parking_mode is RANDOM)
     random_seed: int = 42
 
@@ -75,12 +82,22 @@ def _pick_idle_position(
     rng: random.Random,
     max_partner_dist: int,
     is_evicted: bool,
+    R: int,
+    C: int,
 ):
     if not available_positions:
         return None
 
     if options.idle_parking_mode == IdleParkingMode.RANDOM:
         return rng.choice(available_positions)
+
+    if options.idle_parking_mode == IdleParkingMode.PERIMETER:
+        perimeter_spots = [p for p in available_positions if p[0] == 0 or p[0] == R - 1 or p[1] == 0 or p[1] == C - 1]
+        cur = current_qubit_positions.get(qubit, center_of_mass)
+        if perimeter_spots:
+            return min(perimeter_spots, key=lambda p: euclid_dist(p, cur))
+        # Fallback if perimeter is full
+        return min(available_positions, key=lambda p: euclid_dist(p, cur))
 
     if options.idle_parking_mode == IdleParkingMode.GREEDY_NEAREST:
         cur = current_qubit_positions.get(qubit, center_of_mass)
@@ -106,7 +123,7 @@ def _pick_idle_position(
 
 # --- All helper functions (analyze_qasm_file, etc.) are unchanged ---
 # ... (These functions are standard and do not need modification) ...
-def analyze_qasm_file(qasm_file_path: str):
+def analyze_qasm_file(qasm_file_path: str, max_gates_per_layer: Optional[int] = None):
     try:
         circuit = QuantumCircuit.from_qasm_file(qasm_file_path)
     except Exception as e: return None, None, 0
@@ -116,21 +133,55 @@ def analyze_qasm_file(qasm_file_path: str):
     pair_strings = [f"({min(i, j)}, {max(i, j)})" for i, j in qubit_pairs]
     time_series_columns = []
     dag = circuit_to_dag(circuit)
-    for time_step, layer in enumerate(list(dag.layers())):
-        op_nodes = layer['graph'].op_nodes()
-        if not op_nodes: continue
-        current_time_step_data = pd.Series('0', index=pair_strings, name=f"Time {time_step + 1}")
-        for op_node in op_nodes:
-            # Handle potential Qiskit version differences in qubit access
-            try:
+    
+    if max_gates_per_layer is not None:
+        # ASAP Hardware-Aware Packing (Optimization 6)
+        time_step = 0
+        while dag.op_nodes():
+            time_step += 1
+            current_time_step_data = pd.Series('0', index=pair_strings, name=f"Time {time_step}")
+            front_layer = dag.front_layer()
+            gates_added = 0
+            nodes_to_remove = []
+            
+            for op_node in front_layer:
+                if op_node.name in ['barrier', 'measure']:
+                    nodes_to_remove.append(op_node)
+                    continue
                 gate_qubits = [circuit.find_bit(q).index for q in op_node.qargs]
-            except:
-                gate_qubits = [q.index for q in op_node.qargs]
+                is_two_qubit = len(gate_qubits) > 1
+                
+                if is_two_qubit and gates_added >= max_gates_per_layer:
+                    continue  # Hardware limit reached for this timestep
+                
+                if is_two_qubit:
+                    gates_added += 1
+                    for q1, q2 in combinations(gate_qubits, 2):
+                        current_time_step_data.loc[f"({min(q1, q2)}, {max(q1, q2)})"] = 'C'
+                
+                nodes_to_remove.append(op_node)
+            
+            for node in nodes_to_remove:
+                dag.remove_op_node(node)
+                
+            time_series_columns.append(current_time_step_data)
+    else:
+        # Original layers-based grouping
+        for time_step, layer in enumerate(list(dag.layers())):
+            op_nodes = layer['graph'].op_nodes()
+            if not op_nodes: continue
+            current_time_step_data = pd.Series('0', index=pair_strings, name=f"Time {time_step + 1}")
+            for op_node in op_nodes:
+                try:
+                    gate_qubits = [circuit.find_bit(q).index for q in op_node.qargs]
+                except:
+                    gate_qubits = [q.index for q in op_node.qargs]
 
-            if len(gate_qubits) > 1:
-                for q1, q2 in combinations(gate_qubits, 2):
-                    current_time_step_data.loc[f"({min(q1, q2)}, {max(q1, q2)})"] = 'C'
-        time_series_columns.append(current_time_step_data)
+                if len(gate_qubits) > 1:
+                    for q1, q2 in combinations(gate_qubits, 2):
+                        current_time_step_data.loc[f"({min(q1, q2)}, {max(q1, q2)})"] = 'C'
+            time_series_columns.append(current_time_step_data)
+            
     time_series_df = pd.concat(time_series_columns, axis=1) if time_series_columns else pd.DataFrame(index=pd.Index(pair_strings, name='Qubit Pair'))
     return None, time_series_df, num_qubits
 
@@ -641,7 +692,9 @@ def generate_hardware_instructions(
                         options=options,
                         rng=rng,
                         max_partner_dist=3,
-                        is_evicted=False
+                        is_evicted=False,
+                        R=R,
+                        C=C
                     )
                     if best_pos:
                         final_target_positions[qubit] = best_pos
@@ -687,7 +740,9 @@ def generate_hardware_instructions(
                                 options=options,
                                 rng=rng,
                                 max_partner_dist=2,
-                                is_evicted=True
+                                is_evicted=True,
+                                R=R,
+                                C=C
                             )
                             if best_spot:
                                 final_target_positions[qubit] = best_spot

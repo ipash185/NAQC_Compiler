@@ -57,9 +57,49 @@ def calculate_dasatom_metrics(final_instructions, transpiled_circuit, preprocess
         **dasatom_metrics
     }
 def run_benchmark(qasm_file_path, R, C, r_int, r_blk, physical_layout, options: CompilerOptions):
-    print(f"  Processing {os.path.basename(qasm_file_path)} [{options}]...")
+    print(f"  Processing {os.path.basename(qasm_file_path)} [{options.variant_name}]...")
     original_circuit = QuantumCircuit.from_qasm_file(qasm_file_path)
     
+    if options.enable_auto_tuning:
+        import dataclasses
+        num_qubits = original_circuit.num_qubits
+        unique_pairs = set()
+        for instruction in original_circuit.data:
+            if instruction.operation.num_qubits == 2:
+                qargs = instruction.qubits
+                try:
+                    idx1 = original_circuit.find_bit(qargs[0]).index
+                    idx2 = original_circuit.find_bit(qargs[1]).index
+                except:
+                    idx1 = qargs[0].index
+                    idx2 = qargs[1].index
+                unique_pairs.add(tuple(sorted((idx1, idx2))))
+        
+        max_possible_pairs = max(1, num_qubits * (num_qubits - 1) / 2)
+        density = len(unique_pairs) / max_possible_pairs
+        print(f"    [Auto-Tuner] Graph Edge Density: {density:.3f}")
+        
+        if density >= 0.4:
+            print("    [Auto-Tuner] High Density Detected -> Activating Aggressive Parallelism Profile")
+            options = dataclasses.replace(
+                options,
+                enable_keep_adjacent=True,
+                enable_one_step_move=True,
+                idle_parking_mode=IdleParkingMode.RFT_GREEDY,
+                evicted_park_closest_to_partner=True,
+                enable_asap_packager=True
+            )
+        else:
+            print("    [Auto-Tuner] Low Density Detected -> Activating Strict Spatial Profile (Perimeter Staging)")
+            options = dataclasses.replace(
+                options,
+                enable_keep_adjacent=False,
+                enable_one_step_move=False,
+                idle_parking_mode=IdleParkingMode.PERIMETER,
+                evicted_park_closest_to_partner=True,
+                enable_asap_packager=True
+            )
+
     dasatom_basis = ['cz', 'h', 's', 't', 'rx', 'ry', 'rz']
     transpiled_circuit = transpile(original_circuit, basis_gates=dasatom_basis, optimization_level=0)
     
@@ -70,7 +110,8 @@ def run_benchmark(qasm_file_path, R, C, r_int, r_blk, physical_layout, options: 
     qasm_string = qasm2.dumps(preprocessed_circuit_for_compiler)
     with open("temp_preprocessed.qasm", "w") as f: f.write(qasm_string)
     start_time = time.time()
-    _, time_series, num_qubits = analyze_qasm_file("temp_preprocessed.qasm")
+    max_gates_per_layer = len(physical_layout) if options.enable_asap_packager else None
+    _, time_series, num_qubits = analyze_qasm_file("temp_preprocessed.qasm", max_gates_per_layer)
     if time_series is None or time_series.empty: 
         os.remove("temp_preprocessed.qasm"); return None
     
@@ -198,6 +239,40 @@ def ladder_variants() -> dict:
             random_seed=base.random_seed,
             evicted_park_closest_to_partner=True,
         ),
+        # O4: Perimeter Staging Areas
+        "9_perimeter_staging": CompilerOptions(
+            variant_name="9_perimeter_staging",
+            enable_keep_adjacent=base.enable_keep_adjacent,
+            enable_one_step_move=base.enable_one_step_move,
+            candidate_slots_mode=base.candidate_slots_mode,
+            pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
+            assignment_mode=base.assignment_mode,
+            idle_parking_mode=IdleParkingMode.PERIMETER,
+            random_seed=base.random_seed,
+            evicted_park_closest_to_partner=True,
+        ),
+        # O6: DAG-Based Logical Compression (ASAP Packager)
+        "10_asap_packager": CompilerOptions(
+            variant_name="10_asap_packager",
+            enable_keep_adjacent=base.enable_keep_adjacent,
+            enable_one_step_move=base.enable_one_step_move,
+            candidate_slots_mode=base.candidate_slots_mode,
+            pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
+            assignment_mode=base.assignment_mode,
+            idle_parking_mode=IdleParkingMode.PERIMETER,
+            random_seed=base.random_seed,
+            evicted_park_closest_to_partner=True,
+            enable_asap_packager=True,
+        ),
+        # V11 Final: Auto-Tuning Intelligence Engine
+        "11_auto_tuning": CompilerOptions(
+            variant_name="11_auto_tuning",
+            enable_auto_tuning=True, # The profile values will be dynamically assigned
+            candidate_slots_mode=base.candidate_slots_mode,
+            pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
+            assignment_mode=base.assignment_mode,
+            random_seed=base.random_seed,
+        ),
     }
 
 
@@ -211,6 +286,7 @@ def main_experiment(
     r_blk: int = 4,
     grid_size_override: Optional[int] = None,
     dynamic_grid: bool = False,
+    out_dir: str = "results",
 ):
     if not os.path.isdir(circuit_folder_path):
         print(f"Error: Directory '{circuit_folder_path}' not found."); return
@@ -311,7 +387,7 @@ def main_experiment(
             ]
     
             df = df[report_columns]
-            results_root = os.path.join("results", f"{dataset}_ladder_rint{r_int}")
+            results_root = os.path.join(out_dir, f"{dataset}_ladder_rint{r_int}")
             os.makedirs(results_root, exist_ok=True)
             out_csv = os.path.join(results_root, f"{dataset}_ladder_{variant_name}.csv")
             df.to_csv(out_csv, index=False)
@@ -327,6 +403,7 @@ if __name__ == '__main__':
     parser.add_argument("--r-blk", type=int, default=4)
     parser.add_argument("--grid-size", type=int, default=None)
     parser.add_argument("--dynamic-grid", action="store_true", help="Use sqrt(n)xsqrt(n) grid per circuit.")
+    parser.add_argument("--out-dir", type=str, default="results", help="Directory to save CSV results")
     args = parser.parse_args()
 
     r_int_values = None
@@ -346,4 +423,5 @@ if __name__ == '__main__':
         r_blk=args.r_blk,
         grid_size_override=args.grid_size,
         dynamic_grid=args.dynamic_grid,
+        out_dir=args.out_dir,
     )

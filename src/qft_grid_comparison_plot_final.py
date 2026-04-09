@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """
 Generate comparison plots for QFT step5 circuits in final_plot.py style.
 Plots Our Approach and DasAtom for 11×11 and 35×35 grids.
@@ -25,42 +25,42 @@ display_names = {
     'Total_T (us)': 'Circuit Runtime (μs)',
 }
 
-def load_data():
+def load_data(variant_name):
     """Load all QFT data from different grid configurations."""
     base_path = r"D:\Quantum\Qiskit\results"
-    
+
     data = {}
-    
+
     # DasAtom 11×11
     dasatom_11_path = os.path.join(base_path, "qft_step5_ladder_rint2", "dasatom_qft_step5_results.csv")
     if os.path.exists(dasatom_11_path):
         data['DasAtom 11×11'] = pd.read_csv(dasatom_11_path)
-    
+
     # DasAtom 20×20
     dasatom_20_path = os.path.join(base_path, "qft_step5_20x20_ladder_rint2", "dasatom_qft_step5_20x20_results.csv")
     if os.path.exists(dasatom_20_path):
         data['DasAtom 20×20'] = pd.read_csv(dasatom_20_path)
-    
+
     # DasAtom 35×35
     dasatom_35_path = os.path.join(base_path, "qft_step5_35x35_ladder_rint2", "dasatom_qft_step5_35x35_results.csv")
     if os.path.exists(dasatom_35_path):
         data['DasAtom 35×35'] = pd.read_csv(dasatom_35_path)
-    
-    # Our Approach 11×11
-    method_b_11_path = os.path.join(base_path, "qft_step5_11x11_final_ladder_rint2", "qft_step5_11x11_final_ladder_8_optimized_eviction.csv")
+
+# Our Approach 11×11
+    method_b_11_path = os.path.join(base_path, variant_name, "qft_step5_11x11_final_ladder_rint2", f"qft_step5_11x11_final_ladder_{variant_name}.csv")
     if os.path.exists(method_b_11_path):
         data['Our Approach 11×11'] = pd.read_csv(method_b_11_path)
 
     # Our Approach 20×20
-    method_b_20_path = os.path.join(base_path, "qft_step5_20x20_final_ladder_rint2", "qft_step5_20x20_final_ladder_8_optimized_eviction.csv")
+    method_b_20_path = os.path.join(base_path, variant_name, "qft_step5_20x20_final_ladder_rint2", f"qft_step5_20x20_final_ladder_{variant_name}.csv")
     if os.path.exists(method_b_20_path):
         data['Our Approach 20×20'] = pd.read_csv(method_b_20_path)
 
     # Our Approach 35×35
-    method_b_35_path = os.path.join(base_path, "qft_step5_final_ladder_rint2", "qft_step5_final_ladder_8_optimized_eviction.csv")
+    method_b_35_path = os.path.join(base_path, variant_name, "qft_step5_final_ladder_rint2", f"qft_step5_final_ladder_{variant_name}.csv")
     if os.path.exists(method_b_35_path):
         data['Our Approach 35×35'] = pd.read_csv(method_b_35_path)
-    
+
     return data
 
 def normalize_circuit_name(name):
@@ -171,21 +171,22 @@ def plot_feature(data_dict, feature, output_dir):
     print(f'Saved: {output_path}')
 
 def main():
-    print("Loading QFT step5 data...")
-    data = load_data()
-    
-    print(f"Loaded {len(data)} configurations:")
-    for config_name, df in data.items():
-        print(f"  {config_name}: {len(df)} circuits")
-    
-    output_dir = r"D:\Quantum\Qiskit\plots\qft_grid_comparison_OPTIMIZED"
-    os.makedirs(output_dir, exist_ok=True)
-    
-    print("\nGenerating comparison plots...")
-    for feature in features_to_plot:
-        plot_feature(data, feature, output_dir)
-    
-    print(f"\nAll plots saved to: {output_dir}")
+    variants = ["9_perimeter_staging", "10_asap_packager", "11_auto_tuning"]
+    for variant in variants:
+        print(f"\n--- Loading QFT step5 data for variant: {variant} ---")
+        data = load_data(variant)
 
+        print(f"Loaded {len(data)} configurations:")
+        for config_name, df in data.items():
+            print(f"  {config_name}: {len(df)} circuits")
+
+        output_dir = os.path.join(r"D:\Quantum\Qiskit\plots", variant, "qft_grid_comparison_OPTIMIZED")
+        os.makedirs(output_dir, exist_ok=True)
+
+        print(f"\nGenerating comparison plots for {variant}...")
+        for feature in features_to_plot:
+            plot_feature(data, feature, output_dir)
+
+        print(f"\nplots saved to: {output_dir}")
 if __name__ == "__main__":
     main()

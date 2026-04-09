@@ -16,7 +16,7 @@ Prerequisites
 - Typical Python packages: `qiskit`, `numpy`, `pandas`, `scipy`, `matplotlib`, `plotly` (optional).
 
 Setup (PowerShell)
-````powershell
+```powershell
 # Activate the repo virtualenv
 .\.venv\Scripts\Activate.ps1
 
@@ -32,19 +32,19 @@ Running benchmarks (generate CSVs)
   - Writes instruction logs into `instruction_logs/{dataset}_ladder/{variant}/`.
 
 Example
-````powershell
+```powershell
 python ./src/benchmark_runner.py --dataset tetris --folder ".\dasatom\DasAtom-main\Data\Q_Tetris\"
 ```
 
 Plotting results
 
 Example
-````powershell
+```powershell
 python ./src/final_plot.py --mode ladder --datasets tetris --output-dir .\plots\test_plot_tetris --csv-dir results/tetris_ladder
 ```
 
 Example
-````powershell
+```powershell
 python ./src/ladder_plot.py --dataset qft --csv-dir .\results\qft_ladder\ --out-dir .\plots\test_qft_box_plot\
 ```
 
@@ -132,7 +132,7 @@ Notes about flags vs. options
   - Default: `visualization_outputs`
 
 Example
-````powershell
+```powershell
 python ./src/generate_visualizations.py --instructions-dir instruction_logs --output-dir visualization_outputs --qasm-folder "\dasatom\DasAtom-main\Data\qiskit-bench\qft\qft_small"
 ```
 
@@ -143,12 +143,12 @@ python ./src/generate_visualizations.py --instructions-dir instruction_logs --ou
   - Default: `dasatom_instruction_logs`
 
 Example
-````powershell
+```powershell
 python ./src/dasatom_instruction_converter.py --qasm-folder ".\dasatom\DasAtom-main\Data\Q_Tetris\" --output-dir dasatom_instruction_logs
 ```
 
 Examples (explicit csv-dir and out-dir)
-````powershell
+```powershell
 # Plot ladder CSVs that live in ./results_csvs and write output into ./plots_qft_ladder
 python .\ .venv\ladder_plot.py --dataset qft --csv-dir .\results_csvs --out-dir .\plots_qft_ladder
 
@@ -172,3 +172,15 @@ python .\src\qft_grid_comparison_plot_final.py
 ``
 
 This will read the generated .csv benchmark results from the root directory (circuit_time_series_right_filled_with_distance.csv etc.) and output a high-quality PDF specifically formatted for LaTeX figures (qft_grid_comparison_plot_final.pdf).
+
+## Comprehensive Tables
+
+To generate the fully formatted comparative paper tables covering Enola (static dataset) against the DasAtom implementations (11x11, 35x35) and Method B:
+
+``powershell
+python .\src\qft_comparison_table.py
+python .\src\qtetris_comparison_table.py
+``
+
+These commands parse qtetris_enola_results.csv and the ladder variants to spit out a master qtetris_comparison_full.csv formatted exactly to the standard paper requirements.
+

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """
 Create comprehensive comparison table for QFT step5 benchmark circuits.
 Compares DasAtom (11×11, 35×35, 1.2×√n), Method B (11×11, 35×35), and Enola.

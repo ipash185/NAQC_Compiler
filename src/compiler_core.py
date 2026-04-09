@@ -37,7 +37,7 @@ class CompilerOptions:
 
     # Dynamic layout features
     enable_keep_adjacent: bool = True
-    enable_one_step_move: bool = True
+    enable_one_qubit_move: bool = True
 
     # Movers assignment features
     candidate_slots_mode: CandidateSlotsMode = CandidateSlotsMode.COM_SUBSET
@@ -432,7 +432,7 @@ def generate_hardware_instructions(
                     continue
                 
                 # Priority 1: Try to move ONE qubit to an empty neighbor of the other
-                if not options.enable_one_step_move:
+                if not options.enable_one_qubit_move:
                     continue
                 
                 neighbors_p2 = [n for n in get_neighbors(p2, R, C, r_int) if n not in occupied_positions]

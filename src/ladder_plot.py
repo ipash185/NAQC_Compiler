@@ -67,14 +67,28 @@ def load_ladder_csvs(dataset: str, csv_dir: str) -> Dict[str, pd.DataFrame]:
         out[variant] = df
     
     # Try to load DasAtom data
-    dasatom_csv = os.path.join(csv_dir, f"dasatom_{dataset}_results.csv")
+    if dataset == 'tetris':
+        dasatom_csv = os.path.join('results/qtetris_compiled_csv', f"qtetris_dasatom_1.2x.csv")
+        dasatom_sqrt_csv = os.path.join('results/qtetris_compiled_csv', f"qtetris_dasatom.csv")
+    else:
+        dasatom_csv = os.path.join('results/qft_step5_ladder_rint2', f"dasatom_qft_step5_1.2x_results.csv")
+        dasatom_sqrt_csv = os.path.join('results/qft_step5_ladder_rint2', f"dasatom_qft_step5_results.csv")
+
     if os.path.exists(dasatom_csv):
         try:
             dasatom_df = pd.read_csv(dasatom_csv)
-            out["DasAtom"] = dasatom_df
-            print(f"Loaded DasAtom data from: {dasatom_csv}")
+            out["DasAtom (1.2x)"] = dasatom_df
+            print(f"Loaded DasAtom (1.2x) data from: {dasatom_csv}")
         except Exception as e:
-            print(f"Warning: Failed to load DasAtom CSV {dasatom_csv}: {e}")
+            print(f"Warning: Failed to load DasAtom (1.2x) CSV {dasatom_csv}: {e}")
+
+    if os.path.exists(dasatom_sqrt_csv):
+        try:
+            dasatom_sqrt_df = pd.read_csv(dasatom_sqrt_csv)
+            out["DasAtom (sqrt N)"] = dasatom_sqrt_df
+            print(f"Loaded DasAtom (sqrt N) data from: {dasatom_sqrt_csv}")
+        except Exception as e:
+            print(f"Warning: Failed to load DasAtom (sqrt N) CSV {dasatom_sqrt_csv}: {e}")
     
     # Try to load Enola data
     enola_csv = os.path.join(csv_dir, f"enola_{dataset}_results.csv")
@@ -94,15 +108,17 @@ def ensure_ladder_order(data: Dict[str, pd.DataFrame]) -> List[Tuple[str, pd.Dat
     
     # DasAtom and Enola go first if present
     ordered = []
-    if "DasAtom" in present:
-        ordered.append(("DasAtom", data["DasAtom"]))
+    if "DasAtom (sqrt N)" in present:
+        ordered.append(("DasAtom (sqrt N)", data["DasAtom (sqrt N)"]))
+    if "DasAtom (1.2x)" in present:
+        ordered.append(("DasAtom (1.2x)", data["DasAtom (1.2x)"]))
     if "Enola" in present:
         ordered.append(("Enola", data["Enola"]))
 
     # Then add variants in ladder order
     ordered.extend([(v, data[v]) for v in LADDER_ORDER if v in present])
     
-    special_variants = {"DasAtom", "Enola"}
+    special_variants = {"DasAtom (sqrt N)", "DasAtom (1.2x)", "Enola"}
     missing = [v for v in LADDER_ORDER if v not in present and v not in special_variants]
     extras = [v for v in data.keys() if v not in set(LADDER_ORDER) and v not in special_variants]
     if missing and len(data) > 1:  # Only warn if we're expecting multiple variants
@@ -115,7 +131,6 @@ def ensure_ladder_order(data: Dict[str, pd.DataFrame]) -> List[Tuple[str, pd.Dat
 
 def coerce_numeric(df: pd.DataFrame, col: str) -> pd.Series:
     return pd.to_numeric(df[col], errors="coerce")
-
 
 def plot_boxplots_by_variant(
     ordered: List[Tuple[str, pd.DataFrame]],
@@ -135,11 +150,23 @@ def plot_boxplots_by_variant(
         labels.append(pretty_name(variant))
         values.append(y)
 
+    # If it's a Fidelity feature, let's also compute and plot the Max Fidelity distribution as an extra column
+    if 'Fidelity' in feature:
+        # Check if we can compute max fidelity using "Num CZ Gates" (0.995^N)
+        for variant, df in ordered:
+            if 'Num CZ Gates' in df.columns:
+                max_fidelity = 0.995 ** df['Num CZ Gates']
+                valid_y = pd.to_numeric(max_fidelity, errors="coerce").dropna().to_numpy()
+                if valid_y.size > 0:
+                    labels.append('Max (Gate Loss Only)')
+                    values.append(valid_y)
+                    break
+
     if not values:
         return
 
-    plt.figure(figsize=(max(10, len(labels) * 1.2), 6))
-    plt.boxplot(values, labels=labels, showmeans=True)
+    plt.figure(figsize=(max(10, len(labels) * 1.5), 6))
+    plt.boxplot(values, tick_labels=labels, showmeans=True)
     plt.xticks(rotation=30, ha="right")
     plt.title(f"{dataset}: {feature} (by ladder variant)")
     plt.ylabel(feature)
@@ -174,10 +201,21 @@ def plot_mean_line_by_variant(
         means.append(float(y.mean()))
         print(f"Mean {feature} for {pretty_name(variant)}: {means[-1]:.4f}")
 
+    if 'Fidelity' in feature:
+        for variant, df in ordered:
+            if 'Num CZ Gates' in df.columns:
+                max_fidelity = 0.995 ** df['Num CZ Gates']
+                valid_y = pd.to_numeric(max_fidelity, errors="coerce").dropna()
+                if not valid_y.empty:
+                    labels.append('Max (Gate Loss Only)')
+                    means.append(float(valid_y.mean()))
+                    print(f"Mean Max (Gate Loss Only) computed: {means[-1]:.4f}")
+                    break
+
     if not means:
         return
 
-    plt.figure(figsize=(max(10, len(labels) * 1.2), 4))
+    plt.figure(figsize=(max(10, len(labels) * 1.5), 4))
     x = np.arange(len(labels))
     plt.plot(x, means, marker="o", linewidth=2)
     plt.xticks(x, labels, rotation=30, ha="right")

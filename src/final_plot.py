@@ -40,6 +40,9 @@ LADDER_ORDER = [
     "6_dynamic_slot_0q_move",
     "7_dynamic_slot_01q_move",
     "8_optimized_eviction",
+    "9_perimeter_staging",
+    "10_asap_packager",
+    "11_auto_tuning",
 ]
 
 def pretty_ladder_label(variant: str) -> str:
@@ -60,11 +63,11 @@ tetris_summary_excel = 'tetris_summary.xlsx'
 
 # Features to plot (excluding QASM File and Num Qubit)
 features_to_plot = [
-    'Num CZ Gates', 'Circuit Depth', 'Fidelity (DasAtom Model)', 
-    'Fidelity (Realistic)', 'Movement Fidelity', 'Num Movement Ops',
-    'Num Transferred Qubits', 'Num Moves', 'Total Move Distance',
-    'Num Partitions', 'Num Gate Cycles', 'Elapsed Time (s)',
-    'Total_T (us)', 'Idle Time (us)'
+    "Num CZ Gates", "Circuit Depth", "Fidelity (DasAtom Model)", 
+    "Fidelity (Realistic)", "Movement Fidelity", "Num Movement Ops", 
+    "Num Transferred Qubits", "Num Moves", "Total Move Distance", 
+    "Num Partitions", "Num Gate Cycles", "Elapsed Time (s)", 
+    "Total_T (us)", "Idle Time (us)"
 ]
 
 def load_data(files_dict, csv_dir):
@@ -115,6 +118,8 @@ def ensure_fidelity_columns(df: pd.DataFrame) -> pd.DataFrame:
     if 'Fidelity' in df.columns:
         if 'Fidelity (DasAtom Model)' not in df.columns:
             df['Fidelity (DasAtom Model)'] = df['Fidelity']
+    if 'Num CZ Gates' in df.columns:
+        df['Max Fidelity'] = 0.995 ** df['Num CZ Gates']
     return df
 
 def plot_feature(data_dict, feature, category_name, output_dir):
@@ -131,27 +136,33 @@ def plot_feature(data_dict, feature, category_name, output_dir):
     
     filtered_files = []
     for f in all_qasm_files:
-        match = re.search(r'qft_(\d+)', f)
-        if match:
-            num = int(match.group(1))
-            if QFT_FILTER_STEP:
-                # User requested a specific step (e.g., 5 -> qft_5,10,15..)
-                if num % QFT_FILTER_STEP == 0 and QFT_FILTER_STEP <= num <= 60:
-                    filtered_files.append(f)
-            else:
-                # Default behavior: multiples of 10 between 10 and 100
-                if num % 10 == 0 and 10 <= num <= 100:
-                    filtered_files.append(f)
+        if 'qft_' in f:
+            match = re.search(r'qft_(\d+)', f)
+            if match:
+                num = int(match.group(1))
+                if QFT_FILTER_STEP:
+                    if num % QFT_FILTER_STEP == 0 and QFT_FILTER_STEP <= num <= 60:
+                        filtered_files.append(f)
+                else:
+                    if num % 10 == 0 and 10 <= num <= 100:
+                        filtered_files.append(f)
+        else:
+            filtered_files.append(f)
     
     if not filtered_files:
         plt.close()
         return
 
-    sorted_files = sorted(filtered_files, key=lambda x: int(re.search(r'qft_(\d+)', x).group(1)))
+    if 'TETRIS' in category_name.upper():
+        sorted_files = sorted(filtered_files, key=lambda x: int(re.search(r'_(\d+)', x).group(1)) if re.search(r'_(\d+)', x) else 0)
+    else:
+        sorted_files = sorted(filtered_files, key=lambda x: int(re.search(r'qft_(\d+)', x).group(1)) if re.search(r'qft_(\d+)', x) else 0)
     file_to_idx = {f: i for i, f in enumerate(sorted_files)}
     x_indices = np.arange(len(sorted_files))
     
     valid_series_count = 0
+    max_fidelity_plotted = False
+    
     for idx, (name, df) in enumerate(data_dict.items()):
         if feature in df.columns:
             y_values = [np.nan] * len(sorted_files)
@@ -173,6 +184,23 @@ def plot_feature(data_dict, feature, category_name, output_dir):
                 plt.plot(x_indices[mask], y[mask], marker=markers[idx % len(markers)],
                          label=display_name, color=colors[idx % len(colors)],
                          linewidth=1.5, markersize=6, alpha=0.8)
+                         
+            # Try to plot Max Fidelity as a dotted line if this is a Fidelity plot
+            if 'Fidelity' in feature and 'Max Fidelity' in df.columns and not max_fidelity_plotted:
+                mf_y_values = [np.nan] * len(sorted_files)
+                for _, row in df.iterrows():
+                    fname = str(row['QASM File'])
+                    if fname in file_to_idx:
+                        val = pd.to_numeric(row['Max Fidelity'], errors='coerce')
+                        if not pd.isna(val):
+                            mf_y_values[file_to_idx[fname]] = val
+                mf_y = np.array(mf_y_values)
+                mf_mask = ~np.isnan(mf_y)
+                if any(mf_mask):
+                    plt.plot(x_indices[mf_mask], mf_y[mf_mask], linestyle='--', 
+                             label='Max Fidelity (Gate Loss Only)', color='black',
+                             linewidth=2.0, alpha=0.8)
+                    max_fidelity_plotted = True
     
     if valid_series_count == 0:
         plt.close()
@@ -202,19 +230,25 @@ def plot_feature_interactive(data_dict, feature, category_name, output_dir_html)
     
     filtered_files = []
     for f in all_qasm_files:
-        match = re.search(r'qft_(\d+)', f)
-        if match:
-            num = int(match.group(1))
-            if QFT_FILTER_STEP:
-                if num % QFT_FILTER_STEP == 0 and QFT_FILTER_STEP <= num <= 60:
-                    filtered_files.append(f)
-            else:
-                if num % 10 == 0 and 10 <= num <= 100:
-                    filtered_files.append(f)
+        if 'qft_' in f:
+            match = re.search(r'qft_(\d+)', f)
+            if match:
+                num = int(match.group(1))
+                if QFT_FILTER_STEP:
+                    if num % QFT_FILTER_STEP == 0 and QFT_FILTER_STEP <= num <= 60:
+                        filtered_files.append(f)
+                else:
+                    if num % 10 == 0 and 10 <= num <= 100:
+                        filtered_files.append(f)
+        else:
+            filtered_files.append(f)
     
     if not filtered_files: return
 
-    sorted_files = sorted(filtered_files, key=lambda x: int(re.search(r'qft_(\d+)', x).group(1)))
+    if 'TETRIS' in category_name.upper():
+        sorted_files = sorted(filtered_files, key=lambda x: int(re.search(r'_(\d+)', x).group(1)) if re.search(r'_(\d+)', x) else 0)
+    else:
+        sorted_files = sorted(filtered_files, key=lambda x: int(re.search(r'qft_(\d+)', x).group(1)) if re.search(r'qft_(\d+)', x) else 0)
     file_to_idx = {f: i for i, f in enumerate(sorted_files)}
     x_indices = np.arange(len(sorted_files))
 
@@ -285,16 +319,28 @@ def main():
         QFT_FILTER_STEP = args.qft_step
 
         ds_data = load_data(build_files(ds), csv_dir)
-        ds_csv_path = os.path.join(csv_dir, f"dasatom_{ds}_results.csv")
-        if ds == "qft_total" and not os.path.exists(ds_csv_path):
-             ds_csv_path = os.path.join(csv_dir, "dasatom_qft_results.csv")
-
+        # Try to load DasAtom data
+        if ds == 'tetris':
+            ds_csv_path = os.path.join('results/qtetris_compiled_csv', f"qtetris_dasatom_1.2x.csv")
+            ds_sqrt_path = os.path.join('results/qtetris_compiled_csv', f"qtetris_dasatom.csv")
+        else:
+            ds_csv_path = os.path.join('results/qft_step5_ladder_rint2', f"dasatom_qft_step5_1.2x_results.csv")
+            ds_sqrt_path = os.path.join('results/qft_step5_ladder_rint2', f"dasatom_qft_step5_results.csv")
+        
         if os.path.exists(ds_csv_path):
             try:
                 ds_summary_df = pd.read_csv(ds_csv_path)
                 if len(ds_summary_df.columns) == 1: ds_summary_df = pd.read_csv(ds_csv_path, sep='\t')
-                ds_data["DasAtom"] = ensure_fidelity_columns(ds_summary_df)
-                print(f"Loaded DasAtom data from CSV: {ds_csv_path}")
+                ds_data["DasAtom (1.2x)"] = ensure_fidelity_columns(ds_summary_df)
+                print(f"Loaded DasAtom (1.2x) data from CSV: {ds_csv_path}")
+            except Exception: pass
+
+        if os.path.exists(ds_sqrt_path):
+            try:
+                ds_sqrt_df = pd.read_csv(ds_sqrt_path)
+                if len(ds_sqrt_df.columns) == 1: ds_sqrt_df = pd.read_csv(ds_sqrt_path, sep='\t')
+                ds_data["DasAtom (sqrt N)"] = ensure_fidelity_columns(ds_sqrt_df)
+                print(f"Loaded DasAtom (sqrt N) data from CSV: {ds_sqrt_path}")
             except Exception: pass
         
         # Try to load Enola data

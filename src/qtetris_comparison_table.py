@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """
 Create comprehensive comparison table for Q_Tetris benchmark circuits.
 Compares DasAtom, Method B, and Enola across different grid sizes.
@@ -51,7 +51,7 @@ def load_method_b_data(csv_path, grid_label):
     return df
 
 
-def create_comparison_table():
+def create_comparison_table(variant_name):
     """Create comprehensive comparison table."""
     base_dir = r"D:\Quantum\Qiskit\results"
     
@@ -64,8 +64,8 @@ def create_comparison_table():
     dasatom_12x = load_dasatom_data(os.path.join(base_dir, "qtetris_ladder_rint2", "dasatom_qtetris_1.2x_results.csv"), "1.2x√n")
     
     # Method B data
-    method_b_11 = load_method_b_data(os.path.join(base_dir, "qtetris_ladder_rint2", "qtetris_ladder_8_optimized_eviction.csv"), "11x11")
-    method_b_35 = load_method_b_data(os.path.join(base_dir, "qtetris_35x35_ladder_rint2", "qtetris_35x35_ladder_8_optimized_eviction.csv"), "35x35")
+    method_b_11 = load_method_b_data(os.path.join(base_dir, variant_name, "qtetris_ladder_rint2", f"qtetris_ladder_{variant_name}.csv"), "11x11")
+    method_b_35 = load_method_b_data(os.path.join(base_dir, variant_name, "qtetris_35x35_ladder_rint2", f"qtetris_35x35_ladder_{variant_name}.csv"), "35x35")
     
     # Get all unique circuits from Enola (master list)
     circuits = enola_df['Circuit_Normalized'].unique()
@@ -98,6 +98,10 @@ def create_comparison_table():
                 row['DasAtom_11x11_Compile_Time'] = None
                 row['DasAtom_11x11_Fidelity'] = None
                 row['DasAtom_11x11_Move_Ops'] = None
+        else:
+            row['DasAtom_11x11_Compile_Time'] = None
+            row['DasAtom_11x11_Fidelity'] = None
+            row['DasAtom_11x11_Move_Ops'] = None
         
         if method_b_11 is not None:
             m11 = method_b_11[method_b_11['Circuit_Normalized'] == circuit]
@@ -109,6 +113,10 @@ def create_comparison_table():
                 row['MethodB_11x11_Compile_Time'] = None
                 row['MethodB_11x11_Fidelity'] = None
                 row['MethodB_11x11_Move_Ops'] = None
+        else:
+            row['MethodB_11x11_Compile_Time'] = None
+            row['MethodB_11x11_Fidelity'] = None
+            row['MethodB_11x11_Move_Ops'] = None
         
         # 35×35 grid data
         if dasatom_35 is not None:
@@ -121,6 +129,10 @@ def create_comparison_table():
                 row['DasAtom_35x35_Compile_Time'] = None
                 row['DasAtom_35x35_Fidelity'] = None
                 row['DasAtom_35x35_Move_Ops'] = None
+        else:
+            row['DasAtom_35x35_Compile_Time'] = None
+            row['DasAtom_35x35_Fidelity'] = None
+            row['DasAtom_35x35_Move_Ops'] = None
         
         if method_b_35 is not None:
             m35 = method_b_35[method_b_35['Circuit_Normalized'] == circuit]
@@ -132,6 +144,10 @@ def create_comparison_table():
                 row['MethodB_35x35_Compile_Time'] = None
                 row['MethodB_35x35_Fidelity'] = None
                 row['MethodB_35x35_Move_Ops'] = None
+        else:
+            row['MethodB_35x35_Compile_Time'] = None
+            row['MethodB_35x35_Fidelity'] = None
+            row['MethodB_35x35_Move_Ops'] = None
         
         # 1.2×√n grid data (DasAtom only)
         if dasatom_12x is not None:
@@ -144,6 +160,10 @@ def create_comparison_table():
                 row['DasAtom_1.2xSqrtN_Compile_Time'] = None
                 row['DasAtom_1.2xSqrtN_Fidelity'] = None
                 row['DasAtom_1.2xSqrtN_Move_Ops'] = None
+        else:
+            row['DasAtom_1.2xSqrtN_Compile_Time'] = None
+            row['DasAtom_1.2xSqrtN_Fidelity'] = None
+            row['DasAtom_1.2xSqrtN_Move_Ops'] = None
         
         results.append(row)
     
@@ -167,7 +187,7 @@ def create_comparison_table():
     df_result = df_result[column_order]
     
     # Save to CSV
-    output_path = r"D:\Quantum\Qiskit\results\qtetris_comparison_full.csv"
+    output_path = rf"D:\Quantum\Qiskit\results\{variant_name}\qtetris_comparison_full.csv"
     df_result.to_csv(output_path, index=False)
     print(f"Comprehensive comparison table saved to: {output_path}")
     print(f"\nTable dimensions: {df_result.shape[0]} circuits × {df_result.shape[1]} columns")
@@ -178,4 +198,5 @@ def create_comparison_table():
 
 
 if __name__ == "__main__":
-    create_comparison_table()
+    for v in ["9_perimeter_staging", "10_asap_packager", "11_auto_tuning"]:
+        create_comparison_table(v)

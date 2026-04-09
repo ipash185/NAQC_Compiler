@@ -119,7 +119,7 @@ def ladder_variants() -> dict:
         "1_all_random": CompilerOptions(
             variant_name="all_random",
             enable_keep_adjacent=False,
-            enable_one_step_move=False,
+            enable_one_qubit_move=False,
             candidate_slots_mode=CandidateSlotsMode.ALL_COMPATIBLE,
             pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
             assignment_mode=AssignmentMode.RANDOM,
@@ -129,7 +129,7 @@ def ladder_variants() -> dict:
         "2_greedy_nearest_idle_parking": CompilerOptions(
             variant_name="2_greedy_nearest_idle_parking",
             enable_keep_adjacent=False,
-            enable_one_step_move=False,
+            enable_one_qubit_move=False,
             candidate_slots_mode=CandidateSlotsMode.ALL_COMPATIBLE,
             pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
             assignment_mode=AssignmentMode.RANDOM,
@@ -139,7 +139,7 @@ def ladder_variants() -> dict:
         "3_hungarian": CompilerOptions(
             variant_name="3_hungarian",
             enable_keep_adjacent=False,
-            enable_one_step_move=False,
+            enable_one_qubit_move=False,
             candidate_slots_mode=CandidateSlotsMode.ALL_COMPATIBLE,
             pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
             assignment_mode=base.assignment_mode,
@@ -149,7 +149,7 @@ def ladder_variants() -> dict:
         "4_CoM_subset": CompilerOptions(
             variant_name="4_CoM_subset",
             enable_keep_adjacent=False,
-            enable_one_step_move=False,
+            enable_one_qubit_move=False,
             candidate_slots_mode=base.candidate_slots_mode,
             pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
             assignment_mode=base.assignment_mode,
@@ -159,7 +159,7 @@ def ladder_variants() -> dict:
         "5_rft_idle_parking": CompilerOptions(
             variant_name="5_rft_idle_parking",
             enable_keep_adjacent=False,
-            enable_one_step_move=False,
+            enable_one_qubit_move=False,
             candidate_slots_mode=base.candidate_slots_mode,
             pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
             assignment_mode=base.assignment_mode,
@@ -169,7 +169,7 @@ def ladder_variants() -> dict:
         "6_dynamic_slot_0q_move": CompilerOptions(
             variant_name="6_dynamic_slot_0q_move",
             enable_keep_adjacent=True,
-            enable_one_step_move=False,
+            enable_one_qubit_move=False,
             candidate_slots_mode=base.candidate_slots_mode,
             pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
             assignment_mode=base.assignment_mode,
@@ -179,7 +179,7 @@ def ladder_variants() -> dict:
         "7_dynamic_slot_01q_move": CompilerOptions(
             variant_name="7_dynamic_slot_01q_move",
             enable_keep_adjacent=base.enable_keep_adjacent,
-            enable_one_step_move=base.enable_one_step_move,
+            enable_one_qubit_move=base.enable_one_qubit_move,
             candidate_slots_mode=base.candidate_slots_mode,
             pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
             assignment_mode=base.assignment_mode,
@@ -190,7 +190,7 @@ def ladder_variants() -> dict:
         "8_optimized_eviction": CompilerOptions(
             variant_name="8_optimized_eviction",
             enable_keep_adjacent=base.enable_keep_adjacent,
-            enable_one_step_move=base.enable_one_step_move,
+            enable_one_qubit_move=base.enable_one_qubit_move,
             candidate_slots_mode=base.candidate_slots_mode,
             pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
             assignment_mode=base.assignment_mode,

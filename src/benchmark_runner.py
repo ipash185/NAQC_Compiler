@@ -198,6 +198,64 @@ def ladder_variants() -> dict:
             random_seed=base.random_seed,
             evicted_park_closest_to_partner=True,
         ),
+        # V9: Phase-3 picks slots dynamically near each pair's midpoint instead
+        # of from a precomputed scattered static layout. Should drastically cut
+        # per-move distance because qubits no longer chase faraway static slots.
+        "9_dynamic_phase3": CompilerOptions(
+            variant_name="9_dynamic_phase3",
+            enable_keep_adjacent=base.enable_keep_adjacent,
+            enable_one_qubit_move=base.enable_one_qubit_move,
+            candidate_slots_mode=base.candidate_slots_mode,
+            pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
+            assignment_mode=base.assignment_mode,
+            idle_parking_mode=base.idle_parking_mode,
+            random_seed=base.random_seed,
+            evicted_park_closest_to_partner=True,
+            use_dynamic_phase3_slots=True,
+            dynamic_slot_search_radius=4.0,
+        ),
+        # V10: V9 + future-aware (RFT) bias enabled in the greedy slot picker.
+        # When choosing a slot, prefer ones that also place each qubit near its
+        # next future partner. ~Free at compile time; should cut ping-pong.
+        "10_v9_plus_rft_bias": CompilerOptions(
+            variant_name="10_v9_plus_rft_bias",
+            enable_keep_adjacent=base.enable_keep_adjacent,
+            enable_one_qubit_move=base.enable_one_qubit_move,
+            candidate_slots_mode=base.candidate_slots_mode,
+            pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
+            assignment_mode=base.assignment_mode,
+            idle_parking_mode=base.idle_parking_mode,
+            random_seed=base.random_seed,
+            evicted_park_closest_to_partner=True,
+            use_dynamic_phase3_slots=True,
+            dynamic_slot_search_radius=4.0,
+            enable_rft_hungarian_bias=True,
+            rft_hungarian_bias_weight=0.5,
+            rft_hungarian_bias_max_time_dist=5,
+        ),
+        # V11: V10 + multi-partner future-aware bias + partition extension.
+        # The slot picker now scores each candidate slot against the qubits'
+        # next-K (rft_multi_partner_count) future partners — so positions are
+        # chosen to be useful for several upcoming gates, not just the next
+        # one. Partition extension absorbs trivially-satisfied followups.
+        "11_lookahead_partition": CompilerOptions(
+            variant_name="11_lookahead_partition",
+            enable_keep_adjacent=base.enable_keep_adjacent,
+            enable_one_qubit_move=base.enable_one_qubit_move,
+            candidate_slots_mode=base.candidate_slots_mode,
+            pad_cost_matrix_to_square=base.pad_cost_matrix_to_square,
+            assignment_mode=base.assignment_mode,
+            idle_parking_mode=base.idle_parking_mode,
+            random_seed=base.random_seed,
+            evicted_park_closest_to_partner=True,
+            use_dynamic_phase3_slots=True,
+            dynamic_slot_search_radius=4.0,
+            enable_rft_hungarian_bias=True,
+            rft_hungarian_bias_weight=0.6,
+            rft_hungarian_bias_max_time_dist=8,
+            rft_multi_partner_count=4,
+            partition_lookahead=8,
+        ),
     }
 
 

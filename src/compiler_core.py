@@ -62,6 +62,190 @@ class CompilerOptions:
     # Randomness control (used when assignment_mode or idle_parking_mode is RANDOM)
     random_seed: int = 42
 
+    # V9: Dynamic Phase-3 slot generation. When True, instead of picking from
+    # the precomputed static layout, the compiler generates interaction slots
+    # on demand near each mover pair's current midpoint. This dramatically
+    # reduces movement distance because qubits are sent to the closest valid
+    # interaction zone rather than to whatever scattered slot the static
+    # max-parallel layout happens to expose.
+    use_dynamic_phase3_slots: bool = False
+    # How far (Euclidean) from a mover's midpoint we search for interaction
+    # cells. Larger = more options but slower and may scatter; smaller = stay
+    # closer but may fail to find a slot.
+    dynamic_slot_search_radius: float = 4.0
+    # When True, qubits already in a "good enough" idle parking spot keep
+    # their position across timestamps unless explicitly evicted. Reduces
+    # gratuitous re-parking from the RFT_GREEDY heuristic.
+    idle_sticky: bool = False
+
+    # V11: Partition extension. After planning movement for a timestep, peek
+    # ahead up to N timesteps. For each, if the resulting positions still
+    # satisfy that timestep's pairs (r_int + r_blk), emit a follow-on EXECUTE
+    # WITHOUT a SHUTTLING block. This batches consecutive timesteps that share
+    # the same embedding into a single movement op, mimicking DasAtom's
+    # partition-based compilation. 0 = disabled.
+    partition_lookahead: int = 0
+
+    # V11: How many future partners (top-K by time distance) the dynamic
+    # slot picker should weight when scoring a candidate slot. The default
+    # 1 keeps the V9/V10 behavior (only the *nearest* future partner is
+    # considered). Larger values pull each qubit toward an "anchor" closer
+    # to *several* upcoming partners simultaneously, reducing the need to
+    # re-route every step.
+    rft_multi_partner_count: int = 1
+
+
+def _pick_dynamic_slots_greedy(
+    *,
+    movers: list,
+    current_qubit_positions: dict,
+    occupied_positions: set,
+    accepted_dynamic_slots: list,
+    R: int,
+    C: int,
+    r_int: int,
+    r_blk: int,
+    search_radius: float,
+    current_future_partners: dict | None = None,
+    rft_bias_weight: float = 0.0,
+    rft_bias_max_time_dist: int = 3,
+    rft_multi_partner_count: int = 1,
+):
+    """For each mover pair, greedily pick the best (a,b) interaction slot near
+    its current midpoint. Slots claimed earlier reserve their cells so later
+    movers can't reuse them.
+
+    Returns: list of (mover_index, (s1, s2)) chosen pairs, list of mover_indices
+    that were NOT placed (so caller can defer).
+    """
+    if not movers:
+        return [], []
+
+    def _future_anchors(q):
+        """Return list[(anchor_pos, weight)] for the top-K nearest future
+        partners (by time distance) of q. Empty list if no usable partner.
+        """
+        if rft_bias_weight <= 0 or not current_future_partners:
+            return []
+        partners = current_future_partners.get(q, [])
+        if not partners:
+            return []
+        partners_sorted = sorted(partners, key=lambda x: x[1])
+        out = []
+        for partner, time_dist in partners_sorted[:rft_multi_partner_count]:
+            if time_dist > rft_bias_max_time_dist:
+                continue
+            partner_pos = current_qubit_positions.get(partner)
+            if partner_pos is None:
+                continue
+            out.append((partner_pos, 1.0 / (time_dist + 1)))
+        return out
+
+    # Process movers from the hardest pair (greatest current separation) to
+    # the easiest. Hardest pair gets the most slot choice; easy pairs are
+    # likely to find a slot near their existing location anyway.
+    indexed = list(enumerate(movers))
+    indexed.sort(
+        key=lambda kv: -euclid_dist(
+            current_qubit_positions.get(kv[1][0], (R / 2, C / 2)),
+            current_qubit_positions.get(kv[1][1], (R / 2, C / 2)),
+        )
+    )
+
+    chosen = []
+    deferred = []
+    claimed_cells = set()  # cells reserved by earlier movers (and untouched current positions)
+    extra_slots = list(accepted_dynamic_slots)  # for r_blk-compat checks
+
+    # Cells whose current occupant is staying put (everyone except active movers
+    # we are about to relocate) start as off-limits — but the mover we are
+    # currently placing is allowed to leave its own cells.
+    mover_qubit_set = {q for pair in movers for q in pair}
+    fixed_occupied = {
+        pos for q, pos in current_qubit_positions.items() if q not in mover_qubit_set
+    }
+
+    for orig_idx, (q1, q2) in indexed:
+        p1 = current_qubit_positions.get(q1, (R / 2, C / 2))
+        p2 = current_qubit_positions.get(q2, (R / 2, C / 2))
+        midpoint = ((p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0)
+        anchors_q1 = _future_anchors(q1)
+        anchors_q2 = _future_anchors(q2)
+
+        # Build candidate cells inside a square around the midpoint.
+        rad = int(math.ceil(search_radius))
+        candidate_cells = []
+        cr, cc = midpoint
+        for dr in range(-rad, rad + 1):
+            for dc in range(-rad, rad + 1):
+                rr = int(round(cr)) + dr
+                cc2 = int(round(cc)) + dc
+                if not (0 <= rr < R and 0 <= cc2 < C):
+                    continue
+                cell = (rr, cc2)
+                if cell in claimed_cells:
+                    continue
+                if cell in fixed_occupied:
+                    continue
+                if euclid_dist(cell, midpoint) > search_radius:
+                    continue
+                candidate_cells.append(cell)
+
+        # Generate (a,b) pairs of candidate cells with dist <= r_int
+        # and not equal. Score by movement cost.
+        best_slot = None
+        best_cost = float("inf")
+        for i, a in enumerate(candidate_cells):
+            for b in candidate_cells[i + 1 :]:
+                if euclid_dist(a, b) > r_int + 1e-9:
+                    continue
+                if a == b:
+                    continue
+                # r_blk-compat with already-accepted slots
+                ok = True
+                for ex in extra_slots:
+                    if not is_slot_compatible((a, b), ex, r_blk):
+                        ok = False
+                        break
+                if not ok:
+                    continue
+                cost_A = euclid_dist(p1, a) + euclid_dist(p2, b)
+                cost_B = euclid_dist(p1, b) + euclid_dist(p2, a)
+                if rft_bias_weight > 0 and (anchors_q1 or anchors_q2):
+                    fA = 0.0
+                    fB = 0.0
+                    # Orientation A: q1->a, q2->b
+                    for anchor, w in anchors_q1:
+                        fA += euclid_dist(a, anchor) * w
+                    for anchor, w in anchors_q2:
+                        fA += euclid_dist(b, anchor) * w
+                    # Orientation B: q1->b, q2->a
+                    for anchor, w in anchors_q1:
+                        fB += euclid_dist(b, anchor) * w
+                    for anchor, w in anchors_q2:
+                        fB += euclid_dist(a, anchor) * w
+                    cost_A += rft_bias_weight * fA
+                    cost_B += rft_bias_weight * fB
+                if cost_A <= cost_B:
+                    cur_cost = cost_A
+                    cur_slot = (a, b)
+                else:
+                    cur_cost = cost_B
+                    cur_slot = (b, a)
+                if cur_cost < best_cost:
+                    best_cost = cur_cost
+                    best_slot = cur_slot
+
+        if best_slot is None:
+            deferred.append(orig_idx)
+            continue
+        chosen.append((orig_idx, best_slot))
+        claimed_cells.add(best_slot[0])
+        claimed_cells.add(best_slot[1])
+        extra_slots.append(best_slot)
+
+    return chosen, deferred
+
 
 def _pick_idle_position(
     *,
@@ -135,6 +319,31 @@ def analyze_qasm_file(qasm_file_path: str):
     return None, time_series_df, num_qubits
 
 def euclid_dist(p1, p2): return math.sqrt((p1[0] - p2[0])**2 + (p1[1] - p2[1])**2)
+
+
+def _positions_satisfy_pairs(positions, pairs, r_int, r_blk):
+    """Check whether the current qubit positions can run all of the supplied
+    pairs in parallel. Used by V11 partition extension to opportunistically
+    batch follow-on timesteps that already work with the embedding we just
+    moved into.
+    """
+    pair_list = list(pairs)
+    for q1, q2 in pair_list:
+        p1 = positions.get(q1)
+        p2 = positions.get(q2)
+        if p1 is None or p2 is None:
+            return False
+        if euclid_dist(p1, p2) > r_int + 1e-9:
+            return False
+    for i in range(len(pair_list)):
+        p1a = positions[pair_list[i][0]]
+        p2a = positions[pair_list[i][1]]
+        for j in range(i + 1, len(pair_list)):
+            p1b = positions[pair_list[j][0]]
+            p2b = positions[pair_list[j][1]]
+            if not is_slot_compatible((p1a, p2a), (p1b, p2b), r_blk):
+                return False
+    return True
 
 def sample_max_parallel(R, C, r_int, r_blk, m=1000):
     """
@@ -322,28 +531,70 @@ def generate_safe_shuttle_instructions(current_positions, target_positions, R, C
                     moves_todo.pop(qubit)
                 continue
                 
-        # Phase 2: Break cycles using temporary empty spots
+        # Phase 2: Break cycles using temporary empty spots.
+        # IMPROVED: instead of moving exactly one qubit per batch, build a
+        # candidate "park to temp" move for every still-pending qubit, then
+        # take a maximal independent set under the AOD compatible_2D
+        # constraint and execute them in a single batch. This dramatically
+        # reduces the number of movement_ops counted by the fidelity model
+        # (each batch is a flat 80us cost in the t_move term).
         if moves_todo:
             available_temp_spots = all_grid_pos - set(pos_to_qubit.keys())
             if not available_temp_spots:
                 instructions.append("  ERROR: No free temporary spot to break movement cycle!")
                 break
-            
-            q_to_break = next(iter(moves_todo.keys()))
-            start_pos = sim_positions[q_to_break]
-            
-            # Smart temporary parking: Pick the absolute CLOSEST available spot to minimize detour distance!
-            temp_pos = min(available_temp_spots, key=lambda p: (start_pos[0] - p[0])**2 + (start_pos[1] - p[1])**2)
-            
+
+            # Assign each pending qubit a candidate temp spot (closest empty
+            # cell), greedily reserving spots so two qubits don't pick the
+            # same one.
+            pending = list(moves_todo.keys())
+            taken = set()
+            cand_moves = {}  # q -> (start, temp)
+            for q in pending:
+                start_pos = sim_positions[q]
+                spots_left = available_temp_spots - taken
+                if not spots_left:
+                    break
+                temp_pos = min(
+                    spots_left,
+                    key=lambda p: (start_pos[0] - p[0]) ** 2
+                    + (start_pos[1] - p[1]) ** 2,
+                )
+                cand_moves[q] = (start_pos, temp_pos)
+                taken.add(temp_pos)
+
+            # Build conflict graph on candidate moves and pick a max indep set.
+            move_dict = {
+                q: (s[0], s[1], t[0], t[1]) for q, (s, t) in cand_moves.items()
+            }
+            conflict_graph = nx.Graph()
+            conflict_graph.add_nodes_from(cand_moves.keys())
+            qs = list(cand_moves.keys())
+            for i, q1 in enumerate(qs):
+                for q2 in qs[i + 1 :]:
+                    if not compatible_2D(move_dict[q1], move_dict[q2]):
+                        conflict_graph.add_edge(q1, q2)
+            indep = (
+                nx.maximal_independent_set(conflict_graph) if conflict_graph else qs
+            )
+            if not indep:
+                # Fall back to single-qubit cycle break to make progress.
+                indep = [qs[0]]
+
             batch_count += 1
             if batch_count > 1:
                 instructions.append("--- Batch Separator ---")
             instructions.append(f"[SHUTTLING] Batch {batch_count}")
-            instructions.append(f"  SHUTTLE qubit {q_to_break} from {start_pos} to {temp_pos} (to break cycle)")
-            sim_positions[q_to_break] = temp_pos
-            pos_to_qubit.pop(start_pos, None)
-            pos_to_qubit[temp_pos] = q_to_break
-            
+            for qubit in indep:
+                start_pos, temp_pos = cand_moves[qubit]
+                instructions.append(
+                    f"  SHUTTLE qubit {qubit} from {start_pos} to {temp_pos} (to break cycle)"
+                )
+                sim_positions[qubit] = temp_pos
+                pos_to_qubit.pop(start_pos, None)
+                pos_to_qubit[temp_pos] = qubit
+            continue
+
     return instructions
 
 
@@ -383,9 +634,13 @@ def generate_hardware_instructions(
     if options.idle_parking_mode == IdleParkingMode.RFT_GREEDY or options.enable_rft_hungarian_bias:
         right_filled_table = build_right_filled_table(time_series_table, num_qubits)
 
-    for timestamp_name in time_series_table.columns:
+    timestamp_columns = list(time_series_table.columns)
+    skip_timestamps = set()
+    for timestamp_name in timestamp_columns:
+        if timestamp_name in skip_timestamps:
+            continue
         original_active_pairs = get_c_pairs_for_timestamp(time_series_table, timestamp_name)
-        
+
         # Get right-filled info for this timestamp
         current_future_partners = right_filled_table.get(timestamp_name, {}) if right_filled_table else {}
 
@@ -484,29 +739,66 @@ def generate_hardware_instructions(
             # Identify leftover pairs that need movement/fallback
             leftover_local_indices = [i for i in range(num_active_pairs_to_map) if i not in accepted_pair_local_indices]
 
-            # --- PHASE 3: FILLING THE GAPS (Hybrid with Static Layout) ---
+            # --- PHASE 3: FILLING THE GAPS ---
+            # Either:
+            #   (a) [legacy] pick from precomputed static layout slots, OR
+            #   (b) [V9] generate slots dynamically near each pair's current
+            #       midpoint via greedy local search.
             compatible_static_slots = []
-            
-            # Filter static layout against accepted dynamic slots
-            for static_slot in physical_layout:
-                is_compatible = True
-                for dyn_slot in accepted_dynamic_slots:
-                    if not is_slot_compatible(tuple(static_slot), dyn_slot, r_blk):
-                        is_compatible = False; break
-                if is_compatible:
-                    compatible_static_slots.append(static_slot)
-            
-            # Check capacity for leftover pairs
-            # If we don't have enough static slots, we must DEFER the excess pairs to the next batch.
-            num_slots_available = len(compatible_static_slots)
-            num_leftover_pairs = len(leftover_local_indices)
-            
-            pairs_to_assign_now_indices = leftover_local_indices # Default: try all
-            
-            if num_slots_available < num_leftover_pairs:
-                # Truncate!
-                pairs_to_assign_now_indices = leftover_local_indices[:num_slots_available]
-                # The rest remain in 'pending_pairs' effectively because we won't mark them as done
+            dynamic_assignments = None  # populated if V9 path taken
+
+            if options.use_dynamic_phase3_slots:
+                # Build movers list (in local-index order matching active_pairs_to_map)
+                movers = [active_pairs_to_map[i] for i in leftover_local_indices]
+                chosen, deferred_local = _pick_dynamic_slots_greedy(
+                    movers=movers,
+                    current_qubit_positions=current_qubit_positions,
+                    occupied_positions=occupied_positions,
+                    accepted_dynamic_slots=accepted_dynamic_slots,
+                    R=R,
+                    C=C,
+                    r_int=r_int,
+                    r_blk=r_blk,
+                    search_radius=options.dynamic_slot_search_radius,
+                    current_future_partners=current_future_partners,
+                    rft_bias_weight=options.rft_hungarian_bias_weight if options.enable_rft_hungarian_bias else 0.0,
+                    rft_bias_max_time_dist=options.rft_hungarian_bias_max_time_dist,
+                    rft_multi_partner_count=options.rft_multi_partner_count,
+                )
+                # chosen: list[(mover_local_offset_in_movers, (s1, s2))]
+                # We need to map back to leftover_local_indices.
+                dynamic_assignments = []
+                placed_offsets = set()
+                for offset, slot in chosen:
+                    placed_offsets.add(offset)
+                    dynamic_assignments.append(
+                        (leftover_local_indices[offset], slot)
+                    )
+                pairs_to_assign_now_indices = [
+                    leftover_local_indices[off] for off, _ in chosen
+                ]
+                num_leftover_pairs = len(leftover_local_indices)
+            else:
+                # Filter static layout against accepted dynamic slots
+                for static_slot in physical_layout:
+                    is_compatible = True
+                    for dyn_slot in accepted_dynamic_slots:
+                        if not is_slot_compatible(tuple(static_slot), dyn_slot, r_blk):
+                            is_compatible = False; break
+                    if is_compatible:
+                        compatible_static_slots.append(static_slot)
+
+                # Check capacity for leftover pairs
+                # If we don't have enough static slots, we must DEFER the excess pairs to the next batch.
+                num_slots_available = len(compatible_static_slots)
+                num_leftover_pairs = len(leftover_local_indices)
+
+                pairs_to_assign_now_indices = leftover_local_indices # Default: try all
+
+                if num_slots_available < num_leftover_pairs:
+                    # Truncate!
+                    pairs_to_assign_now_indices = leftover_local_indices[:num_slots_available]
+                    # The rest remain in 'pending_pairs' effectively because we won't mark them as done
             
             # If dynamic slots "blocked the grid" significantly but we still have capacity issues?
             # Actually, accepted_dynamic_slots are already 'in'.
@@ -522,10 +814,27 @@ def generate_hardware_instructions(
                 active_qubit_targets[q1] = move_dict.get(q1, current_qubit_positions[q1])
                 active_qubit_targets[q2] = move_dict.get(q2, current_qubit_positions[q2])
 
-            # B. Assign movers (Hungarian) for the subset that fits
-            if pairs_to_assign_now_indices:
+            # B. Assign movers (Hungarian on static slots, OR direct V9 assignment)
+            if dynamic_assignments is not None:
+                # Skip Hungarian; the greedy dynamic-slot picker already chose
+                # cells. Apply them directly.
+                # CoM still needed below for idle parking, compute here.
+                movers_chosen_qubits = []
+                for idx, slot in dynamic_assignments:
+                    q1, q2 = active_pairs_to_map[idx]
+                    s1, s2 = slot
+                    active_qubit_targets[q1] = tuple(s1)
+                    active_qubit_targets[q2] = tuple(s2)
+                    movers_chosen_qubits.extend([q1, q2])
+                if movers_chosen_qubits and current_qubit_positions:
+                    avg_r = sum(current_qubit_positions.get(q, (R/2, C/2))[0] for q in movers_chosen_qubits) / len(movers_chosen_qubits)
+                    avg_c = sum(current_qubit_positions.get(q, (R/2, C/2))[1] for q in movers_chosen_qubits) / len(movers_chosen_qubits)
+                    center_of_mass = (avg_r, avg_c)
+                else:
+                    center_of_mass = (R/2, C/2)
+            elif pairs_to_assign_now_indices:
                 movers = [active_pairs_to_map[i] for i in pairs_to_assign_now_indices]
-                
+
                 # Recalculate CoM for JUST these movers
                 mover_qubits = [q for pair in movers for q in pair]
                 if mover_qubits and current_qubit_positions:
@@ -534,7 +843,7 @@ def generate_hardware_instructions(
                     center_of_mass = (avg_r, avg_c)
                 else:
                     center_of_mass = (R/2, C/2)
-                
+
                 # Select best candidate slots
                 if options.candidate_slots_mode == CandidateSlotsMode.ALL_COMPATIBLE:
                     candidate_slots = list(compatible_static_slots)
@@ -723,6 +1032,47 @@ def generate_hardware_instructions(
                 hardware_instructions.append("  CRITICAL ERROR: No pairs could be scheduled in this batch (Grid Full?). Aborting timestamp.")
                 break
 
-    return hardware_instructions
+        # --- V11 PARTITION EXTENSION ---
+        # After fully resolving this timestamp, peek ahead. As long as the
+        # next timestep's CZ pairs are already supported by the embedding we
+        # just settled into (r_int + r_blk satisfied), we can issue an
+        # additional EXECUTE with NO shuttling — folding multiple consecutive
+        # timesteps into a single movement-op partition.
+        if options.partition_lookahead > 0 and current_qubit_positions:
+            try:
+                base_idx = timestamp_columns.index(timestamp_name)
+            except ValueError:
+                base_idx = -1
+            if base_idx >= 0:
+                for k in range(1, options.partition_lookahead + 1):
+                    nxt_idx = base_idx + k
+                    if nxt_idx >= len(timestamp_columns):
+                        break
+                    nxt_ts = timestamp_columns[nxt_idx]
+                    if nxt_ts in skip_timestamps:
+                        continue
+                    nxt_pairs = get_c_pairs_for_timestamp(time_series_table, nxt_ts)
+                    if not nxt_pairs:
+                        # absorb empty timesteps for free
+                        skip_timestamps.add(nxt_ts)
+                        continue
+                    if _positions_satisfy_pairs(
+                        current_qubit_positions, nxt_pairs, r_int, r_blk
+                    ):
+                        absorb_lines = [
+                            f"--- Processing {nxt_ts} (Batch 1) ---",
+                            "  No shuttling required.",
+                            f"[EXECUTE {nxt_ts} Batch 1]",
+                        ]
+                        for q1, q2 in nxt_pairs:
+                            absorb_lines.append(
+                                f"  CZ q[{q1}], q[{q2}] (at locations "
+                                f"{current_qubit_positions.get(q1)}, {current_qubit_positions.get(q2)})"
+                            )
+                        hardware_instructions.append("\n".join(absorb_lines))
+                        skip_timestamps.add(nxt_ts)
+                    else:
+                        # Stop extending as soon as positions stop matching.
+                        break
 
     return hardware_instructions

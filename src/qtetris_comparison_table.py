@@ -28,6 +28,8 @@ def normalize_circuit_name(name):
 
 def load_enola_data(csv_path):
     """Load Enola results."""
+    if not os.path.exists(csv_path):
+        return None
     df = pd.read_csv(csv_path)
     df['Circuit_Normalized'] = df['Circuit'].apply(normalize_circuit_name)
     return df
@@ -57,18 +59,28 @@ def create_comparison_table(variant_name, base_dir):
     """Create comprehensive comparison table."""
     # Load all datasets
     enola_df = load_enola_data(os.path.join(base_dir, "qtetris_enola_results.csv"))
-    
+
     # DasAtom data
     dasatom_11 = load_dasatom_data(os.path.join(base_dir, "qtetris_ladder_rint2", "dasatom_qtetris_results.csv"), "11x11")
     dasatom_35 = load_dasatom_data(os.path.join(base_dir, "qtetris_35x35_ladder_rint2", "dasatom_qtetris_35x35_results.csv"), "35x35")
     dasatom_12x = load_dasatom_data(os.path.join(base_dir, "qtetris_ladder_rint2", "dasatom_qtetris_1.2x_results.csv"), "1.2x√n")
-    
+
     # Method B data
     method_b_11 = load_method_b_data(os.path.join(base_dir, variant_name, "qtetris_ladder_rint2", f"qtetris_ladder_{variant_name}.csv"), "11x11")
     method_b_35 = load_method_b_data(os.path.join(base_dir, variant_name, "qtetris_35x35_ladder_rint2", f"qtetris_35x35_ladder_{variant_name}.csv"), "35x35")
-    
-    # Get all unique circuits from Enola (master list)
-    circuits = enola_df['Circuit_Normalized'].unique()
+
+    # Get all unique circuits from Enola (master list); fall back to other sources if Enola data is missing
+    if enola_df is not None:
+        circuits = enola_df['Circuit_Normalized'].unique()
+    else:
+        all_circuits = set()
+        for df in [dasatom_11, dasatom_35, dasatom_12x, method_b_11, method_b_35]:
+            if df is not None:
+                all_circuits.update(df['Circuit_Normalized'].unique())
+        if not all_circuits:
+            print(f"[{variant_name}] No input data found under {base_dir}. Skipping.")
+            return None
+        circuits = sorted(all_circuits)
     
     # Initialize result table
     results = []
@@ -77,8 +89,11 @@ def create_comparison_table(variant_name, base_dir):
         row = {'Circuit': circuit}
         
         # Enola data
-        enola_row = enola_df[enola_df['Circuit_Normalized'] == circuit]
-        if not enola_row.empty:
+        if enola_df is not None:
+            enola_row = enola_df[enola_df['Circuit_Normalized'] == circuit]
+        else:
+            enola_row = None
+        if enola_row is not None and not enola_row.empty:
             row['Enola_Compile_Time'] = enola_row['Elapsed Time (s)'].values[0]
             row['Enola_Fidelity'] = enola_row['Fidelity (DasAtom Model)'].values[0]
             row['Enola_Move_Ops'] = enola_row['Num Movement Ops'].values[0]
@@ -184,8 +199,9 @@ def create_comparison_table(variant_name, base_dir):
         'DasAtom_1.2xSqrtN_Compile_Time', 'DasAtom_1.2xSqrtN_Fidelity', 'DasAtom_1.2xSqrtN_Move_Ops',
     ]
     
-    df_result = df_result[column_order]
-    
+    if not df_result.empty:
+        df_result = df_result.reindex(columns=column_order)
+
     # Save to CSV
     output_path = os.path.join(base_dir, variant_name, "qtetris_comparison_full.csv")
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)

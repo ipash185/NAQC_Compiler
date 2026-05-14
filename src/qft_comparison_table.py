@@ -207,8 +207,9 @@ def create_comparison_table(base_dir, output_path):
         'MethodB_35x35_Fidelity', 'MethodB_35x35_Move_Ops',
     ]
     
-    df_result = df_result[column_order]
-    
+    if not df_result.empty:
+        df_result = df_result.reindex(columns=column_order)
+
     # Save to CSV
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     df_result.to_csv(output_path, index=False)

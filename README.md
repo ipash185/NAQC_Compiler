@@ -21,7 +21,7 @@ Setup (PowerShell)
 .\.venv\Scripts\Activate.ps1
 
 # Install required packages (if not already installed)
-pip install qiskit numpy pandas scipy matplotlib plotly
+pip install -r requirements.txt
 ```
 
 Running benchmarks (generate CSVs)
@@ -150,10 +150,10 @@ python ./src/dasatom_instruction_converter.py --qasm-folder ".\dasatom\DasAtom-m
 Examples (explicit csv-dir and out-dir)
 ```powershell
 # Plot ladder CSVs that live in ./results_csvs and write output into ./plots_qft_ladder
-python .\ .venv\ladder_plot.py --dataset qft --csv-dir .\results_csvs --out-dir .\plots_qft_ladder
+python .\src\ladder_plot.py --dataset qft --csv-dir .\results_csvs --out-dir .\plots_qft_ladder
 
 # Generate final plots (both modes) reading CSVs from ./results_csvs and saving to ./plots_all
-python .\ .venv\final_plot.py --csv-dir .\results_csvs --mode both --datasets both --output-dir .\plots_all
+python .\src\final_plot.py --csv-dir .\results_csvs --mode both --datasets both --output-dir .\plots_all
 ```
 
 Troubleshooting
@@ -165,22 +165,30 @@ Next steps
 
 ## QFT Scaling Analysis Plot
 
-To generate the 4-panel PDF plot comparing different methodologies (Random vs DasAtom) for QFT scaling, use the specific QFT comparison script:
+To generate per-variant PDF plots comparing different grid configurations (11x11 / 20x20 / 35x35) of DasAtom and Our Approach across QFT step-5 circuits, use:
 
-``powershell
-python .\src\qft_grid_comparison_plot_final.py
-``
+```powershell
+python .\src\qft_grid_comparison_plot_final.py --results-dir .\results --plots-dir .\plots
+```
 
-This will read the generated .csv benchmark results from the root directory (circuit_time_series_right_filled_with_distance.csv etc.) and output a high-quality PDF specifically formatted for LaTeX figures (qft_grid_comparison_plot_final.pdf).
+CLI flags:
+- `--results-dir` (default `results`): directory containing the per-variant CSV folders (e.g. `qft_step5_ladder_rint2/dasatom_qft_step5_results.csv`).
+- `--plots-dir` (default `plots`): directory under which `{variant}/qft_grid_comparison_OPTIMIZED/qft_*.pdf` files are written.
+- `--variants` (default `9_perimeter_staging 10_asap_packager 11_auto_tuning`): variant subdirectory names to process.
 
 ## Comprehensive Tables
 
 To generate the fully formatted comparative paper tables covering Enola (static dataset) against the DasAtom implementations (11x11, 35x35) and Method B:
 
-``powershell
-python .\src\qft_comparison_table.py
-python .\src\qtetris_comparison_table.py
-``
+```powershell
+python .\src\qft_comparison_table.py --results-dir .\results
+python .\src\qtetris_comparison_table.py --results-dir .\results
+```
 
-These commands parse qtetris_enola_results.csv and the ladder variants to spit out a master qtetris_comparison_full.csv formatted exactly to the standard paper requirements.
+CLI flags:
+- `--results-dir` (default `results`): directory containing the per-variant CSV folders. The QFT script writes `{results-dir}/qft_step5_comparison_full.csv`; the Q_Tetris script writes `{results-dir}/{variant}/qtetris_comparison_full.csv` for each variant.
+- `--output` (QFT only): override the output CSV path.
+- `--variants` (Q_Tetris only): variant subdirectory names to process.
+
+These commands parse `qtetris_enola_results.csv` and the ladder variants to spit out the master comparison CSVs formatted to the standard paper requirements.
 

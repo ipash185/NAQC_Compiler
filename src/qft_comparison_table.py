@@ -4,8 +4,10 @@ Create comprehensive comparison table for QFT step5 benchmark circuits.
 Compares DasAtom (11×11, 35×35, 1.2×√n), Method B (11×11, 35×35), and Enola.
 """
 
-import pandas as pd
+import argparse
 import os
+
+import pandas as pd
 
 
 def normalize_circuit_name(name):
@@ -48,10 +50,8 @@ def load_method_b_data(csv_path, grid_label):
     return df
 
 
-def create_comparison_table():
+def create_comparison_table(base_dir, output_path):
     """Create comprehensive comparison table for QFT circuits."""
-    base_dir = r"D:\Quantum\Qiskit\results"
-    
     # Load all datasets
     # Enola data
     enola_df = load_enola_data(os.path.join(base_dir, "qtetris_enola_results.csv"))
@@ -210,7 +210,7 @@ def create_comparison_table():
     df_result = df_result[column_order]
     
     # Save to CSV
-    output_path = r"D:\Quantum\Qiskit\results\qft_step5_comparison_full.csv"
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     df_result.to_csv(output_path, index=False)
     print(f"QFT comparison table saved to: {output_path}")
     print(f"\nTable dimensions: {df_result.shape[0]} circuits × {df_result.shape[1]} columns")
@@ -221,4 +221,11 @@ def create_comparison_table():
 
 
 if __name__ == "__main__":
-    create_comparison_table()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--results-dir", default="results",
+                        help="Directory containing benchmark result CSVs (default: results)")
+    parser.add_argument("--output", default=None,
+                        help="Output CSV path (default: {results-dir}/qft_step5_comparison_full.csv)")
+    args = parser.parse_args()
+    output_path = args.output or os.path.join(args.results_dir, "qft_step5_comparison_full.csv")
+    create_comparison_table(args.results_dir, output_path)

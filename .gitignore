@@ -17,3 +17,6 @@ share/
 *.txt
 *.gif
 *.tex
+
+# Allow specific files that would otherwise be excluded by the broad patterns above
+!requirements.txt

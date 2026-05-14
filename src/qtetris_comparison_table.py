@@ -4,9 +4,11 @@ Create comprehensive comparison table for Q_Tetris benchmark circuits.
 Compares DasAtom, Method B, and Enola across different grid sizes.
 """
 
-import pandas as pd
+import argparse
 import os
 import re
+
+import pandas as pd
 
 
 def normalize_circuit_name(name):
@@ -51,10 +53,8 @@ def load_method_b_data(csv_path, grid_label):
     return df
 
 
-def create_comparison_table(variant_name):
+def create_comparison_table(variant_name, base_dir):
     """Create comprehensive comparison table."""
-    base_dir = r"D:\Quantum\Qiskit\results"
-    
     # Load all datasets
     enola_df = load_enola_data(os.path.join(base_dir, "qtetris_enola_results.csv"))
     
@@ -187,7 +187,8 @@ def create_comparison_table(variant_name):
     df_result = df_result[column_order]
     
     # Save to CSV
-    output_path = rf"D:\Quantum\Qiskit\results\{variant_name}\qtetris_comparison_full.csv"
+    output_path = os.path.join(base_dir, variant_name, "qtetris_comparison_full.csv")
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     df_result.to_csv(output_path, index=False)
     print(f"Comprehensive comparison table saved to: {output_path}")
     print(f"\nTable dimensions: {df_result.shape[0]} circuits × {df_result.shape[1]} columns")
@@ -198,5 +199,12 @@ def create_comparison_table(variant_name):
 
 
 if __name__ == "__main__":
-    for v in ["9_perimeter_staging", "10_asap_packager", "11_auto_tuning"]:
-        create_comparison_table(v)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--results-dir", default="results",
+                        help="Directory containing benchmark result CSVs (default: results)")
+    parser.add_argument("--variants", nargs="+",
+                        default=["9_perimeter_staging", "10_asap_packager", "11_auto_tuning"],
+                        help="Variant subdirectory names to process")
+    args = parser.parse_args()
+    for v in args.variants:
+        create_comparison_table(v, args.results_dir)

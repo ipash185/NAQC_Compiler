@@ -4,11 +4,13 @@ Generate comparison plots for QFT step5 circuits in final_plot.py style.
 Plots Our Approach and DasAtom for 11×11 and 35×35 grids.
 """
 
-import pandas as pd
-import matplotlib.pyplot as plt
+import argparse
 import os
-import numpy as np
 import re
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
 
 # Features to plot
 features_to_plot = [
@@ -25,10 +27,8 @@ display_names = {
     'Total_T (us)': 'Circuit Runtime (μs)',
 }
 
-def load_data(variant_name):
+def load_data(variant_name, base_path):
     """Load all QFT data from different grid configurations."""
-    base_path = r"D:\Quantum\Qiskit\results"
-
     data = {}
 
     # DasAtom 11×11
@@ -171,16 +171,25 @@ def plot_feature(data_dict, feature, output_dir):
     print(f'Saved: {output_path}')
 
 def main():
-    variants = ["9_perimeter_staging", "10_asap_packager", "11_auto_tuning"]
-    for variant in variants:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--results-dir", default="results",
+                        help="Directory containing benchmark result CSVs (default: results)")
+    parser.add_argument("--plots-dir", default="plots",
+                        help="Directory to write generated PDF plots (default: plots)")
+    parser.add_argument("--variants", nargs="+",
+                        default=["9_perimeter_staging", "10_asap_packager", "11_auto_tuning"],
+                        help="Variant subdirectory names to process")
+    args = parser.parse_args()
+
+    for variant in args.variants:
         print(f"\n--- Loading QFT step5 data for variant: {variant} ---")
-        data = load_data(variant)
+        data = load_data(variant, args.results_dir)
 
         print(f"Loaded {len(data)} configurations:")
         for config_name, df in data.items():
             print(f"  {config_name}: {len(df)} circuits")
 
-        output_dir = os.path.join(r"D:\Quantum\Qiskit\plots", variant, "qft_grid_comparison_OPTIMIZED")
+        output_dir = os.path.join(args.plots_dir, variant, "qft_grid_comparison_OPTIMIZED")
         os.makedirs(output_dir, exist_ok=True)
 
         print(f"\nGenerating comparison plots for {variant}...")
@@ -188,5 +197,7 @@ def main():
             plot_feature(data, feature, output_dir)
 
         print(f"\nplots saved to: {output_dir}")
+
+
 if __name__ == "__main__":
     main()

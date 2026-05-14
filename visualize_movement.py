@@ -81,7 +81,7 @@ class QubitMovementVisualizer:
         
         num_states = len(self.states)
         if num_states == 0:
-            print("⚠ No states found to visualize. Check if hardware_instructions.txt is properly formatted.")
+            print("[WARN] No states found to visualize. Check if hardware_instructions.txt is properly formatted.")
             return
         
         cols = 4
@@ -123,7 +123,7 @@ class QubitMovementVisualizer:
         
         plt.tight_layout()
         plt.savefig(output_path, dpi=150, bbox_inches='tight')
-        print(f"✓ Static plot saved to {output_path}")
+        print(f"[OK] Static plot saved to {output_path}")
         plt.close()
     
     def create_animated_gif(self, output_path='qubit_movement.gif', duration_per_frame=1000):
@@ -132,7 +132,7 @@ class QubitMovementVisualizer:
             self.parse_instructions()
         
         if len(self.states) == 0:
-            print("⚠ No states found to animate.")
+            print("[WARN] No states found to animate.")
             return
         
         fig, ax = plt.subplots(figsize=(10, 10))
@@ -177,7 +177,7 @@ class QubitMovementVisualizer:
         
         writer = PillowWriter(fps=1)
         anim.save(output_path, writer=writer)
-        print(f"✓ Animated GIF saved to {output_path}")
+        print(f"[OK] Animated GIF saved to {output_path}")
         plt.close()
     
     def create_movement_heatmap(self, output_path='qubit_heatmap.png'):
@@ -205,7 +205,7 @@ class QubitMovementVisualizer:
         
         plt.tight_layout()
         plt.savefig(output_path, dpi=150, bbox_inches='tight')
-        print(f"✓ Heatmap saved to {output_path}")
+        print(f"[OK] Heatmap saved to {output_path}")
         plt.close()
     
     def print_movement_statistics(self):
@@ -264,7 +264,7 @@ def visualize_from_file(instruction_file='hardware_instructions.txt'):
     viz.create_static_plot()
     viz.create_movement_heatmap()
     viz.create_animated_gif()
-    print("\n✅ All visualizations generated successfully!")
+    print("\n[DONE] All visualizations generated successfully!")
 
 
 if __name__ == "__main__":
@@ -286,5 +286,5 @@ if __name__ == "__main__":
     if Path('hardware_instructions.txt').exists():
         visualize_from_file()
     else:
-        print("⚠ No 'hardware_instructions.txt' found.")
+        print("[WARN] No 'hardware_instructions.txt' found.")
         print("Please modify benchmark_runner.py to save instructions.")

@@ -63,7 +63,7 @@ def create_comparison_table(variant_name, base_dir):
     # DasAtom data
     dasatom_11 = load_dasatom_data(os.path.join(base_dir, "qtetris_ladder_rint2", "dasatom_qtetris_results.csv"), "11x11")
     dasatom_35 = load_dasatom_data(os.path.join(base_dir, "qtetris_35x35_ladder_rint2", "dasatom_qtetris_35x35_results.csv"), "35x35")
-    dasatom_12x = load_dasatom_data(os.path.join(base_dir, "qtetris_ladder_rint2", "dasatom_qtetris_1.2x_results.csv"), "1.2x√n")
+    dasatom_12x = load_dasatom_data(os.path.join(base_dir, "qtetris_ladder_rint2", "dasatom_qtetris_1.2x_results.csv"), "1.2xsqrtN")
 
     # Method B data
     method_b_11 = load_method_b_data(os.path.join(base_dir, variant_name, "qtetris_ladder_rint2", f"qtetris_ladder_{variant_name}.csv"), "11x11")
@@ -102,7 +102,7 @@ def create_comparison_table(variant_name, base_dir):
             row['Enola_Fidelity'] = None
             row['Enola_Move_Ops'] = None
         
-        # 11×11 grid data
+        # 11x11 grid data
         if dasatom_11 is not None:
             d11 = dasatom_11[dasatom_11['Circuit_Normalized'] == circuit]
             if not d11.empty:
@@ -133,7 +133,7 @@ def create_comparison_table(variant_name, base_dir):
             row['MethodB_11x11_Fidelity'] = None
             row['MethodB_11x11_Move_Ops'] = None
         
-        # 35×35 grid data
+        # 35x35 grid data
         if dasatom_35 is not None:
             d35 = dasatom_35[dasatom_35['Circuit_Normalized'] == circuit]
             if not d35.empty:
@@ -164,7 +164,7 @@ def create_comparison_table(variant_name, base_dir):
             row['MethodB_35x35_Fidelity'] = None
             row['MethodB_35x35_Move_Ops'] = None
         
-        # 1.2×√n grid data (DasAtom only)
+        # 1.2xsqrtN grid data (DasAtom only)
         if dasatom_12x is not None:
             d12x = dasatom_12x[dasatom_12x['Circuit_Normalized'] == circuit]
             if not d12x.empty:
@@ -188,14 +188,14 @@ def create_comparison_table(variant_name, base_dir):
     # Reorder columns for better readability
     column_order = [
         'Circuit',
-        # 11×11 grid
+        # 11x11 grid
         'DasAtom_11x11_Compile_Time', 'DasAtom_11x11_Fidelity', 'DasAtom_11x11_Move_Ops',
         'MethodB_11x11_Compile_Time', 'MethodB_11x11_Fidelity', 'MethodB_11x11_Move_Ops',
         'Enola_Compile_Time', 'Enola_Fidelity', 'Enola_Move_Ops',
-        # 35×35 grid
+        # 35x35 grid
         'DasAtom_35x35_Compile_Time', 'DasAtom_35x35_Fidelity', 'DasAtom_35x35_Move_Ops',
         'MethodB_35x35_Compile_Time', 'MethodB_35x35_Fidelity', 'MethodB_35x35_Move_Ops',
-        # 1.2×√n grid
+        # 1.2xsqrtN grid
         'DasAtom_1.2xSqrtN_Compile_Time', 'DasAtom_1.2xSqrtN_Fidelity', 'DasAtom_1.2xSqrtN_Move_Ops',
     ]
     
@@ -207,7 +207,7 @@ def create_comparison_table(variant_name, base_dir):
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     df_result.to_csv(output_path, index=False)
     print(f"Comprehensive comparison table saved to: {output_path}")
-    print(f"\nTable dimensions: {df_result.shape[0]} circuits × {df_result.shape[1]} columns")
+    print(f"\nTable dimensions: {df_result.shape[0]} circuits x {df_result.shape[1]} columns")
     print(f"\nFirst 5 rows:")
     print(df_result.head().to_string())
     

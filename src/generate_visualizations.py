@@ -36,16 +36,16 @@ class BulkVisualizationGenerator:
     def process_all_circuits(self, qasm_folder):
         """Process all circuits and generate visualizations."""
         if not os.path.isdir(self.instructions_dir):
-            print(f"❌ Instructions directory '{self.instructions_dir}' not found!")
+            print(f"[ERROR] Instructions directory '{self.instructions_dir}' not found!")
             return
-        
+
         instruction_files = sorted([f for f in os.listdir(self.instructions_dir) if f.endswith('_instructions.txt')])
-        
+
         if not instruction_files:
-            print(f"❌ No instruction files found in '{self.instructions_dir}'")
+            print(f"[ERROR] No instruction files found in '{self.instructions_dir}'")
             return
-        
-        print(f"🔍 Found {len(instruction_files)} instruction files to process...\n")
+
+        print(f"Found {len(instruction_files)} instruction files to process...\n")
         
         for instruction_file in instruction_files:
             circuit_name = instruction_file.replace('_instructions.txt', '')
@@ -78,11 +78,11 @@ class BulkVisualizationGenerator:
                 gif_path = os.path.join(self.animations_dir, f"{circuit_name}_animation.gif")
                 viz.create_animated_gif(gif_path)
                 
-                print(f"  ✓ Generated all visualizations for {circuit_name}\n")
+                print(f"  [OK] Generated all visualizations for {circuit_name}\n")
             else:
-                print(f"  ⚠ No movement states found for {circuit_name}\n")
-        
-        print(f"\n✅ All visualizations saved to '{self.output_base_dir}/' directory")
+                print(f"  [WARN] No movement states found for {circuit_name}\n")
+
+        print(f"\n[DONE] All visualizations saved to '{self.output_base_dir}/' directory")
         self.generate_summary_report()
     
     def generate_circuit_diagram(self, qasm_path, circuit_name):
@@ -94,9 +94,9 @@ class BulkVisualizationGenerator:
             output_path = os.path.join(self.circuits_dir, f"{circuit_name}_circuit.png")
             circuit_drawer(circuit, output='mpl', filename=output_path, scale=0.7, fold=20)
             
-            print(f"  ✓ Circuit diagram saved")
+            print(f"  [OK] Circuit diagram saved")
         except Exception as e:
-            print(f"  ⚠ Could not generate circuit diagram: {e}")
+            print(f"  [WARN] Could not generate circuit diagram: {e}")
     
     def generate_summary_report(self):
         """Generate a summary HTML report linking all visualizations."""
@@ -142,14 +142,14 @@ class BulkVisualizationGenerator:
     </style>
 </head>
 <body>
-    <h1>🔬 Quantum Compiler Visualization Report</h1>
+    <h1>Quantum Compiler Visualization Report</h1>
     <p><strong>Total Circuits Processed:</strong> """ + str(len(circuits)) + """</p>
 """
         
         for circuit_name in circuits:
             html_content += f"""
     <div class="circuit-section">
-        <h2>📊 {circuit_name}</h2>
+        <h2>{circuit_name}</h2>
         
         <h3>Circuit Diagram</h3>
         <img src="circuits/{circuit_name}_circuit.png" alt="{circuit_name} circuit">
@@ -181,7 +181,7 @@ class BulkVisualizationGenerator:
         with open(html_path, 'w', encoding='utf-8') as f:
             f.write(html_content)
         
-        print(f"✓ HTML summary report saved to: {html_path}")
+        print(f"[OK] HTML summary report saved to: {html_path}")
 
 
 class QubitMovementVisualizer:
@@ -420,5 +420,5 @@ if __name__ == "__main__":
     generator.process_all_circuits(args.qasm_folder)
     
     print("\n" + "="*70)
-    print("  ✅ VISUALIZATION GENERATION COMPLETE")
+    print("  [DONE] VISUALIZATION GENERATION COMPLETE")
     print("="*70)

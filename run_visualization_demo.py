@@ -27,27 +27,27 @@ def run_visualization_demo():
         )
         
         if result.returncode == 0:
-            print("✓ Benchmark completed successfully")
+            print("[OK] Benchmark completed successfully")
         else:
-            print(f"⚠ Benchmark had issues:\n{result.stderr}")
+            print(f"[WARN] Benchmark had issues:\n{result.stderr}")
             return
-            
+
     except subprocess.TimeoutExpired:
-        print("⚠ Benchmark timed out")
+        print("[WARN] Benchmark timed out")
         return
     except Exception as e:
-        print(f"⚠ Error running benchmark: {e}")
+        print(f"[WARN] Error running benchmark: {e}")
         return
-    
+
     # Step 2: Check if instructions file was created
     print("\n[Step 2/3] Checking for hardware instructions file...")
-    
+
     if not Path("hardware_instructions.txt").exists():
-        print("⚠ hardware_instructions.txt not found!")
+        print("[WARN] hardware_instructions.txt not found!")
         print("Please ensure benchmark_runner.py ran successfully.")
         return
-    
-    print("✓ Found hardware_instructions.txt")
+
+    print("[OK] Found hardware_instructions.txt")
     
     # Step 3: Generate visualizations
     print("\n[Step 3/3] Generating visualizations...")
@@ -57,17 +57,17 @@ def run_visualization_demo():
         visualize_from_file()
         
         print("\n" + "="*70)
-        print("✅ VISUALIZATION COMPLETE!")
+        print("[DONE] VISUALIZATION COMPLETE!")
         print("="*70)
         print("\nGenerated files:")
-        print("  📊 qubit_movement_static.png  - Grid of snapshots")
-        print("  🔥 qubit_heatmap.png          - Occupancy heatmap")
-        print("  🎬 qubit_movement.gif         - Animated timeline")
+        print("  - qubit_movement_static.png  : Grid of snapshots")
+        print("  - qubit_heatmap.png          : Occupancy heatmap")
+        print("  - qubit_movement.gif         : Animated timeline")
         print("\nOpen these files to analyze qubit movement patterns.")
         print("="*70)
-        
+
     except Exception as e:
-        print(f"⚠ Error generating visualizations: {e}")
+        print(f"[WARN] Error generating visualizations: {e}")
         import traceback
         traceback.print_exc()
 

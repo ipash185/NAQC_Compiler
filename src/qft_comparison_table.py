@@ -1,7 +1,7 @@
 ﻿#!/usr/bin/env python3
 """
 Create comprehensive comparison table for QFT step5 benchmark circuits.
-Compares DasAtom (11×11, 35×35, 1.2×√n), Method B (11×11, 35×35), and Enola.
+Compares DasAtom (11x11, 35x35, 1.2xsqrtN), Method B (11x11, 35x35), and Enola.
 """
 
 import argparse
@@ -67,7 +67,7 @@ def create_comparison_table(base_dir, output_path):
     )
     dasatom_12x = load_dasatom_data(
         os.path.join(base_dir, "qft_step5_ladder_rint2", "dasatom_qft_step5_1.2x_results.csv"), 
-        "1.2x√n"
+        "1.2xsqrtN"
     )
     
     # Method B data
@@ -110,7 +110,7 @@ def create_comparison_table(base_dir, output_path):
                 row['Enola_Fidelity'] = None
                 row['Enola_Move_Ops'] = None
         
-        # DasAtom 11×11 data
+        # DasAtom 11x11 data
         if dasatom_11 is not None:
             d11 = dasatom_11[dasatom_11['Circuit_Normalized'] == circuit]
             if not d11.empty:
@@ -124,7 +124,7 @@ def create_comparison_table(base_dir, output_path):
                 row['DasAtom_11x11_Fidelity'] = None
                 row['DasAtom_11x11_Move_Ops'] = None
         
-        # DasAtom 35×35 data
+        # DasAtom 35x35 data
         if dasatom_35 is not None:
             d35 = dasatom_35[dasatom_35['Circuit_Normalized'] == circuit]
             if not d35.empty:
@@ -138,7 +138,7 @@ def create_comparison_table(base_dir, output_path):
                 row['DasAtom_35x35_Fidelity'] = None
                 row['DasAtom_35x35_Move_Ops'] = None
         
-        # DasAtom 1.2×√n data
+        # DasAtom 1.2xsqrtN data
         if dasatom_12x is not None:
             d12x = dasatom_12x[dasatom_12x['Circuit_Normalized'] == circuit]
             if not d12x.empty:
@@ -152,7 +152,7 @@ def create_comparison_table(base_dir, output_path):
                 row['DasAtom_1.2xSqrtN_Fidelity'] = None
                 row['DasAtom_1.2xSqrtN_Move_Ops'] = None
         
-        # Method B 11×11 data
+        # Method B 11x11 data
         if method_b_11 is not None:
             m11 = method_b_11[method_b_11['Circuit_Normalized'] == circuit]
             if not m11.empty:
@@ -166,7 +166,7 @@ def create_comparison_table(base_dir, output_path):
                 row['MethodB_11x11_Fidelity'] = None
                 row['MethodB_11x11_Move_Ops'] = None
         
-        # Method B 35×35 data
+        # Method B 35x35 data
         if method_b_35 is not None:
             m35 = method_b_35[method_b_35['Circuit_Normalized'] == circuit]
             if not m35.empty:
@@ -190,19 +190,19 @@ def create_comparison_table(base_dir, output_path):
         'Circuit',
         # Enola
         'Enola_Compile_Time', 'Enola_Execution_Time', 'Enola_Fidelity', 'Enola_Move_Ops',
-        # DasAtom 11×11
+        # DasAtom 11x11
         'DasAtom_11x11_Compile_Time', 'DasAtom_11x11_Execution_Time', 
         'DasAtom_11x11_Fidelity', 'DasAtom_11x11_Move_Ops',
-        # DasAtom 35×35
+        # DasAtom 35x35
         'DasAtom_35x35_Compile_Time', 'DasAtom_35x35_Execution_Time',
         'DasAtom_35x35_Fidelity', 'DasAtom_35x35_Move_Ops',
-        # DasAtom 1.2×√n
+        # DasAtom 1.2xsqrtN
         'DasAtom_1.2xSqrtN_Compile_Time', 'DasAtom_1.2xSqrtN_Execution_Time',
         'DasAtom_1.2xSqrtN_Fidelity', 'DasAtom_1.2xSqrtN_Move_Ops',
-        # Method B 11×11
+        # Method B 11x11
         'MethodB_11x11_Compile_Time', 'MethodB_11x11_Execution_Time',
         'MethodB_11x11_Fidelity', 'MethodB_11x11_Move_Ops',
-        # Method B 35×35
+        # Method B 35x35
         'MethodB_35x35_Compile_Time', 'MethodB_35x35_Execution_Time',
         'MethodB_35x35_Fidelity', 'MethodB_35x35_Move_Ops',
     ]
@@ -214,7 +214,7 @@ def create_comparison_table(base_dir, output_path):
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     df_result.to_csv(output_path, index=False)
     print(f"QFT comparison table saved to: {output_path}")
-    print(f"\nTable dimensions: {df_result.shape[0]} circuits × {df_result.shape[1]} columns")
+    print(f"\nTable dimensions: {df_result.shape[0]} circuits x {df_result.shape[1]} columns")
     print(f"\nFirst 5 rows:")
     print(df_result.head().to_string())
     

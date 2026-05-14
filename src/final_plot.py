@@ -283,7 +283,7 @@ def plot_feature_interactive(data_dict, feature, category_name, output_dir_html)
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--csv-dir", type=str, default="results/qft_ladder")
+    parser.add_argument("--csv-dir", type=str, default="results/qft_ladder_rint2")
     parser.add_argument("--mode", type=str, choices=["legacy", "ladder", "both"], default="both")
     parser.add_argument("--datasets", type=str, default="both", help="Which datasets to plot")
     parser.add_argument("--output-dir", type=str, default=None)

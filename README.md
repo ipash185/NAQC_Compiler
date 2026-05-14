@@ -27,9 +27,9 @@ pip install -r requirements.txt
 Running benchmarks (generate CSVs)
 - `src/benchmark_runner.py`:
   - Reads `.qasm` files from `--folder`.
-  - Runs all variants defined in `ladder_variants()`.
-  - Writes CSVs into `results/{dataset}_ladder/`.
-  - Writes instruction logs into `instruction_logs/{dataset}_ladder/{variant}/`.
+  - Runs all variants defined in `ladder_variants()` (filterable via `--variants`).
+  - Writes CSVs into `results/{dataset}_ladder_rint{r_int}/`.
+  - Writes instruction logs into `instruction_logs/{dataset}_ladder_rint{r_int}/{variant}/`.
 
 Example
 ```powershell
@@ -40,12 +40,12 @@ Plotting results
 
 Example
 ```powershell
-python ./src/final_plot.py --mode ladder --datasets tetris --output-dir .\plots\test_plot_tetris --csv-dir results/tetris_ladder
+python ./src/final_plot.py --mode ladder --datasets tetris --output-dir .\plots\test_plot_tetris --csv-dir results/tetris_ladder_rint2
 ```
 
 Example
 ```powershell
-python ./src/ladder_plot.py --dataset qft --csv-dir .\results\qft_ladder\ --out-dir .\plots\test_qft_box_plot\
+python ./src/ladder_plot.py --dataset qft --csv-dir .\results\qft_ladder_rint2\ --out-dir .\plots\test_qft_box_plot\
 ```
 
 Variant configuration and toggles
@@ -57,23 +57,23 @@ Variant configuration and toggles
   - `evicted_park_closest_to_partner` (bool): alternative placement heuristic for evicted qubits.
 
 Files and outputs
-- Bench CSVs (per variant): `results/{dataset}_ladder/{dataset}_ladder_{variant}.csv`
-- Instruction logs (per circuit): `instruction_logs/{dataset}_ladder/{variant}/{circuit}_instructions.txt`
+- Bench CSVs (per variant): `results/{dataset}_ladder_rint{r_int}/{dataset}_ladder_{variant}.csv`
+- Instruction logs (per circuit): `instruction_logs/{dataset}_ladder_rint{r_int}/{variant}/{circuit}_instructions.txt`
 - Plots:
   - `src/ladder_plot.py`: PDFs written to `--out-dir`
   - `src/final_plot.py`: PDFs written to `--output-dir` and optional HTMLs to `{output-dir}/interactive/`
 
 DasAtom series on line plots (Excel summary placement)
-- To include a “DasAtom” series in `src/final_plot.py` line plots, place these files in the ladder results folders:
-  - `results/qft_ladder/qft_summary.xlsx`
-  - `results/tetris_ladder/tetris_summary.xlsx`
+- To include a "DasAtom" series in `src/final_plot.py` line plots, place these files in the ladder results folders:
+  - `results/qft_ladder_rint2/qft_summary.xlsx`
+  - `results/tetris_ladder_rint2/tetris_summary.xlsx`
 
   `final_plot.py` looks for those files inside the `--csv-dir` folder it is given.
 
 Input / Output directories
 - Input circuits: `--folder` for `src/benchmark_runner.py` (must be a folder containing `.qasm` files).
-- Output CSVs: always written under `results/{dataset}_ladder/` by `src/benchmark_runner.py`.
-- Instruction logs: written under `instruction_logs/{dataset}_ladder/{variant}/` by `src/benchmark_runner.py`.
+- Output CSVs: always written under `results/{dataset}_ladder_rint{r_int}/` by `src/benchmark_runner.py`.
+- Instruction logs: written under `instruction_logs/{dataset}_ladder_rint{r_int}/{variant}/` by `src/benchmark_runner.py`.
 
 CLI Flags and Defaults (complete)
 
@@ -84,12 +84,16 @@ CLI Flags and Defaults (complete)
   - Default: `qft`
 - `--limit` (int or None): limit number of `.qasm` files processed.
   - Default: `None` (process all)
-
-- Important parameters inside `main_experiment()` (hard-coded defaults inside the script):
-  - `R` (int): layout rows; default: `15`.
-  - `C` (int): layout columns; default: `15`.
-  - `r_int` (int/float): interaction radius used for layout sampling; default: `2`.
-  - `r_blk` (int/float): blockade/restriction radius used for compatibility checks; default: `4`.
+- `--r-ints` (str or None): comma-separated list of `r_int` values (interaction radius) to sweep. Each value produces a separate `results/{dataset}_ladder_rint{r_int}/` folder.
+  - Default: `None` (uses the script's built-in default of `2`)
+- `--variants` (str or None): comma-separated list of variant names to run; runs all defined in `ladder_variants()` if omitted.
+  - Default: `None`
+- `--r-blk` (int): blockade/restriction radius used for compatibility checks.
+  - Default: `4`
+- `--grid-size` (int or None): override layout grid size (single integer N for an NxN grid).
+  - Default: `None` (uses `R=C=15`)
+- `--dynamic-grid` (flag): use `sqrt(n)xsqrt(n)` grid sized to each circuit's qubit count instead of a fixed grid.
+  - Default: off
 
 - Notable `CompilerOptions` toggles in `compiler_core.py` (defaults shown where set):
   - `enable_rft_hungarian_bias` (bool): default `False`. When `True`, biases Hungarian assignment using RFT future-partner info.
@@ -105,7 +109,7 @@ Notes about flags vs. options
 
 `src/final_plot.py`
 - `--csv-dir` (str): base directory used to locate CSVs and the optional `{dataset}_summary.xlsx`.
-  - Default: `results/qft_ladder`
+  - Default: `results/qft_ladder_rint2`
 - `--mode` (str): what to plot.
   - Allowed: `legacy`, `ladder`, `both`
   - Default: `both`
@@ -119,7 +123,7 @@ Notes about flags vs. options
 - `--dataset` (str): dataset prefix used to find `{dataset}_ladder_*.csv`.
   - Required (no default)
 - `--csv-dir` (str): directory containing ladder CSVs.
-  - Default: `results/qft_ladder`
+  - Default: `results/qft_ladder_rint2`
 - `--out-dir` (str or None): output directory for plot PDFs.
   - Default: `plots/{dataset}_ladder`
 

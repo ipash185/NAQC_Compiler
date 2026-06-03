@@ -4,9 +4,11 @@ Create comprehensive comparison table for Q_Tetris benchmark circuits.
 Compares DasAtom, Method B, and Enola across different grid sizes.
 """
 
-import pandas as pd
+import argparse
 import os
 import re
+
+import pandas as pd
 
 
 def normalize_circuit_name(name):
@@ -26,6 +28,8 @@ def normalize_circuit_name(name):
 
 def load_enola_data(csv_path):
     """Load Enola results."""
+    if not os.path.exists(csv_path):
+        return None
     df = pd.read_csv(csv_path)
     df['Circuit_Normalized'] = df['Circuit'].apply(normalize_circuit_name)
     return df
@@ -51,24 +55,32 @@ def load_method_b_data(csv_path, grid_label):
     return df
 
 
-def create_comparison_table(variant_name):
+def create_comparison_table(variant_name, base_dir):
     """Create comprehensive comparison table."""
-    base_dir = r"D:\Quantum\Qiskit\results"
-    
     # Load all datasets
     enola_df = load_enola_data(os.path.join(base_dir, "qtetris_enola_results.csv"))
-    
+
     # DasAtom data
     dasatom_11 = load_dasatom_data(os.path.join(base_dir, "qtetris_ladder_rint2", "dasatom_qtetris_results.csv"), "11x11")
     dasatom_35 = load_dasatom_data(os.path.join(base_dir, "qtetris_35x35_ladder_rint2", "dasatom_qtetris_35x35_results.csv"), "35x35")
-    dasatom_12x = load_dasatom_data(os.path.join(base_dir, "qtetris_ladder_rint2", "dasatom_qtetris_1.2x_results.csv"), "1.2x√n")
-    
+    dasatom_12x = load_dasatom_data(os.path.join(base_dir, "qtetris_ladder_rint2", "dasatom_qtetris_1.2x_results.csv"), "1.2xsqrtN")
+
     # Method B data
     method_b_11 = load_method_b_data(os.path.join(base_dir, variant_name, "qtetris_ladder_rint2", f"qtetris_ladder_{variant_name}.csv"), "11x11")
     method_b_35 = load_method_b_data(os.path.join(base_dir, variant_name, "qtetris_35x35_ladder_rint2", f"qtetris_35x35_ladder_{variant_name}.csv"), "35x35")
-    
-    # Get all unique circuits from Enola (master list)
-    circuits = enola_df['Circuit_Normalized'].unique()
+
+    # Get all unique circuits from Enola (master list); fall back to other sources if Enola data is missing
+    if enola_df is not None:
+        circuits = enola_df['Circuit_Normalized'].unique()
+    else:
+        all_circuits = set()
+        for df in [dasatom_11, dasatom_35, dasatom_12x, method_b_11, method_b_35]:
+            if df is not None:
+                all_circuits.update(df['Circuit_Normalized'].unique())
+        if not all_circuits:
+            print(f"[{variant_name}] No input data found under {base_dir}. Skipping.")
+            return None
+        circuits = sorted(all_circuits)
     
     # Initialize result table
     results = []
@@ -77,8 +89,11 @@ def create_comparison_table(variant_name):
         row = {'Circuit': circuit}
         
         # Enola data
-        enola_row = enola_df[enola_df['Circuit_Normalized'] == circuit]
-        if not enola_row.empty:
+        if enola_df is not None:
+            enola_row = enola_df[enola_df['Circuit_Normalized'] == circuit]
+        else:
+            enola_row = None
+        if enola_row is not None and not enola_row.empty:
             row['Enola_Compile_Time'] = enola_row['Elapsed Time (s)'].values[0]
             row['Enola_Fidelity'] = enola_row['Fidelity (DasAtom Model)'].values[0]
             row['Enola_Move_Ops'] = enola_row['Num Movement Ops'].values[0]
@@ -87,7 +102,7 @@ def create_comparison_table(variant_name):
             row['Enola_Fidelity'] = None
             row['Enola_Move_Ops'] = None
         
-        # 11×11 grid data
+        # 11x11 grid data
         if dasatom_11 is not None:
             d11 = dasatom_11[dasatom_11['Circuit_Normalized'] == circuit]
             if not d11.empty:
@@ -118,7 +133,7 @@ def create_comparison_table(variant_name):
             row['MethodB_11x11_Fidelity'] = None
             row['MethodB_11x11_Move_Ops'] = None
         
-        # 35×35 grid data
+        # 35x35 grid data
         if dasatom_35 is not None:
             d35 = dasatom_35[dasatom_35['Circuit_Normalized'] == circuit]
             if not d35.empty:
@@ -149,7 +164,7 @@ def create_comparison_table(variant_name):
             row['MethodB_35x35_Fidelity'] = None
             row['MethodB_35x35_Move_Ops'] = None
         
-        # 1.2×√n grid data (DasAtom only)
+        # 1.2xsqrtN grid data (DasAtom only)
         if dasatom_12x is not None:
             d12x = dasatom_12x[dasatom_12x['Circuit_Normalized'] == circuit]
             if not d12x.empty:
@@ -173,24 +188,26 @@ def create_comparison_table(variant_name):
     # Reorder columns for better readability
     column_order = [
         'Circuit',
-        # 11×11 grid
+        # 11x11 grid
         'DasAtom_11x11_Compile_Time', 'DasAtom_11x11_Fidelity', 'DasAtom_11x11_Move_Ops',
         'MethodB_11x11_Compile_Time', 'MethodB_11x11_Fidelity', 'MethodB_11x11_Move_Ops',
         'Enola_Compile_Time', 'Enola_Fidelity', 'Enola_Move_Ops',
-        # 35×35 grid
+        # 35x35 grid
         'DasAtom_35x35_Compile_Time', 'DasAtom_35x35_Fidelity', 'DasAtom_35x35_Move_Ops',
         'MethodB_35x35_Compile_Time', 'MethodB_35x35_Fidelity', 'MethodB_35x35_Move_Ops',
-        # 1.2×√n grid
+        # 1.2xsqrtN grid
         'DasAtom_1.2xSqrtN_Compile_Time', 'DasAtom_1.2xSqrtN_Fidelity', 'DasAtom_1.2xSqrtN_Move_Ops',
     ]
     
-    df_result = df_result[column_order]
-    
+    if not df_result.empty:
+        df_result = df_result.reindex(columns=column_order)
+
     # Save to CSV
-    output_path = rf"D:\Quantum\Qiskit\results\{variant_name}\qtetris_comparison_full.csv"
+    output_path = os.path.join(base_dir, variant_name, "qtetris_comparison_full.csv")
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     df_result.to_csv(output_path, index=False)
     print(f"Comprehensive comparison table saved to: {output_path}")
-    print(f"\nTable dimensions: {df_result.shape[0]} circuits × {df_result.shape[1]} columns")
+    print(f"\nTable dimensions: {df_result.shape[0]} circuits x {df_result.shape[1]} columns")
     print(f"\nFirst 5 rows:")
     print(df_result.head().to_string())
     
@@ -198,5 +215,12 @@ def create_comparison_table(variant_name):
 
 
 if __name__ == "__main__":
-    for v in ["9_perimeter_staging", "10_asap_packager", "11_auto_tuning"]:
-        create_comparison_table(v)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--results-dir", default="results",
+                        help="Directory containing benchmark result CSVs (default: results)")
+    parser.add_argument("--variants", nargs="+",
+                        default=["9_perimeter_staging", "10_asap_packager", "11_auto_tuning"],
+                        help="Variant subdirectory names to process")
+    args = parser.parse_args()
+    for v in args.variants:
+        create_comparison_table(v, args.results_dir)

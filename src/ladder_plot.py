@@ -233,7 +233,7 @@ def plot_mean_line_by_variant(
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", type=str, required=True, help="e.g. qft or tetris")
-    parser.add_argument("--csv-dir", type=str, default="results/qft_ladder")
+    parser.add_argument("--csv-dir", type=str, default="results/qft_ladder_rint2")
     parser.add_argument("--out-dir", type=str, default=None)
     parser.add_argument("--variants", type=str, default=None, help="Comma-separated list of variants to include (e.g., 'DasAtom,4_CoM_subset,8_optimized_eviction')")
     parser.add_argument("--qft-step", type=int, default=None, help="If set, only include qft_N where N is multiple of this step (e.g. 5 for qft_5,10,...). Max supported up to 60.")

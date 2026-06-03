@@ -172,7 +172,7 @@ def convert_dasatom_to_instructions(qasm_path, output_file, R=15, C=15, r_int=2,
     two_qubit_gates_list = get_2q_gates_list(qasm_circuit)
     
     if not two_qubit_gates_list:
-        print(f"  ⚠ No CZ gates found in {circuit_name}")
+        print(f"  [WARN] No CZ gates found in {circuit_name}")
         return False
     
     qc_object, dag_object = gates_list_to_QC(two_qubit_gates_list)
@@ -378,7 +378,7 @@ def process_all_circuits(
             qasm_circuit = CreateCircuitFromQASM(os.path.basename(qasm_path), os.path.dirname(qasm_path))
             two_qubit_gates_list = get_2q_gates_list(qasm_circuit)
             if not two_qubit_gates_list:
-                print("⚠ Skipped (no CZ)")
+                print("[WARN] Skipped (no CZ)")
                 continue
 
             qc_object, _ = gates_list_to_QC(two_qubit_gates_list)
@@ -394,7 +394,7 @@ def process_all_circuits(
                 success_count += 1
                 print("OK")
             else:
-                print("⚠ Skipped")
+                print("[WARN] Skipped")
                 continue
 
             metrics = compute_realistic_metrics_for_converted_log(

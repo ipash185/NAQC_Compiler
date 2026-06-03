@@ -13,7 +13,7 @@ from qiskit.compiler import transpile
 
 # --- Import from compiler_core ---
 from compiler_core import (
-    analyze_qasm_file, find_busiest_timestamp, sample_max_parallel,
+    analyze_qasm_file, find_busiest_pairs, sample_max_parallel,
     create_initial_mapping, generate_hardware_instructions,
     CompilerOptions, AssignmentMode, IdleParkingMode, CandidateSlotsMode,
     GridCapacityError
@@ -71,10 +71,10 @@ def run_benchmark(qasm_file_path, R, C, r_int, r_blk, physical_layout, options: 
     with open("temp_preprocessed.qasm", "w") as f: f.write(qasm_string)
     start_time = time.time()
     _, time_series, num_qubits = analyze_qasm_file("temp_preprocessed.qasm")
-    if time_series is None or time_series.empty: 
+    if not time_series:
         os.remove("temp_preprocessed.qasm"); return None
-    
-    busiest_timestamp, busiest_pairs = find_busiest_timestamp(time_series)
+
+    busiest_pairs = find_busiest_pairs(time_series)
     
     canonical_mapping = create_initial_mapping(busiest_pairs, physical_layout)
     
@@ -309,7 +309,7 @@ def main_experiment(
         # Prepare a shared physical layout if grid is NOT dynamic
         shared_layout = None
         if not dynamic_grid:
-            _, shared_layout = sample_max_parallel(init_R, init_C, r_int, r_blk, m=100)
+            _, shared_layout = sample_max_parallel(init_R, init_C, r_int, r_blk, m=20)
 
         # --- Warm-up run ---
         print(f"\n[WARM-UP] Processing {os.path.basename(qasm_files[0])}...")
@@ -320,7 +320,7 @@ def main_experiment(
             qc_warm = QuantumCircuit.from_qasm_file(qasm_files[0])
             n_warm = qc_warm.num_qubits
             R_w = math.ceil(math.sqrt(n_warm))
-            _, w_layout = sample_max_parallel(R_w, R_w, r_int, r_blk, m=100)
+            _, w_layout = sample_max_parallel(R_w, R_w, r_int, r_blk, m=20)
             run_benchmark(qasm_files[0], R_w, R_w, r_int, r_blk, w_layout, warmup_options)
         else:
             run_benchmark(qasm_files[0], init_R, init_C, r_int, r_blk, shared_layout, warmup_options)
@@ -342,7 +342,7 @@ def main_experiment(
                     cur_R = math.ceil(math.sqrt(n_q))
                     cur_C = cur_R
                     print(f"    [Dynamic Grid] Using {cur_R}x{cur_C} for {n_q} qubits")
-                    _, cur_layout = sample_max_parallel(cur_R, cur_C, r_int, r_blk, m=100)
+                    _, cur_layout = sample_max_parallel(cur_R, cur_C, r_int, r_blk, m=20)
                     stats = run_benchmark(qasm_path, cur_R, cur_C, r_int, r_blk, cur_layout, options)
                 else:
                     stats = run_benchmark(qasm_path, init_R, init_C, r_int, r_blk, shared_layout, options)

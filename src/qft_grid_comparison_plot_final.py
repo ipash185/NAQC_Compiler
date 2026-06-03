@@ -1,14 +1,16 @@
 ﻿#!/usr/bin/env python3
 """
 Generate comparison plots for QFT step5 circuits in final_plot.py style.
-Plots Our Approach and DasAtom for 11×11 and 35×35 grids.
+Plots Our Approach and DasAtom for 11x11 and 35x35 grids.
 """
 
-import pandas as pd
-import matplotlib.pyplot as plt
+import argparse
 import os
-import numpy as np
 import re
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
 
 # Features to plot
 features_to_plot = [
@@ -22,44 +24,42 @@ features_to_plot = [
 # Display names for features (maps CSV column name to display label)
 display_names = {
     'Elapsed Time (s)': 'Compilation Time (s)',
-    'Total_T (us)': 'Circuit Runtime (μs)',
+    'Total_T (us)': 'Circuit Runtime (us)',
 }
 
-def load_data(variant_name):
+def load_data(variant_name, base_path):
     """Load all QFT data from different grid configurations."""
-    base_path = r"D:\Quantum\Qiskit\results"
-
     data = {}
 
-    # DasAtom 11×11
+    # DasAtom 11x11
     dasatom_11_path = os.path.join(base_path, "qft_step5_ladder_rint2", "dasatom_qft_step5_results.csv")
     if os.path.exists(dasatom_11_path):
-        data['DasAtom 11×11'] = pd.read_csv(dasatom_11_path)
+        data['DasAtom 11x11'] = pd.read_csv(dasatom_11_path)
 
-    # DasAtom 20×20
+    # DasAtom 20x20
     dasatom_20_path = os.path.join(base_path, "qft_step5_20x20_ladder_rint2", "dasatom_qft_step5_20x20_results.csv")
     if os.path.exists(dasatom_20_path):
-        data['DasAtom 20×20'] = pd.read_csv(dasatom_20_path)
+        data['DasAtom 20x20'] = pd.read_csv(dasatom_20_path)
 
-    # DasAtom 35×35
+    # DasAtom 35x35
     dasatom_35_path = os.path.join(base_path, "qft_step5_35x35_ladder_rint2", "dasatom_qft_step5_35x35_results.csv")
     if os.path.exists(dasatom_35_path):
-        data['DasAtom 35×35'] = pd.read_csv(dasatom_35_path)
+        data['DasAtom 35x35'] = pd.read_csv(dasatom_35_path)
 
-# Our Approach 11×11
+# Our Approach 11x11
     method_b_11_path = os.path.join(base_path, variant_name, "qft_step5_11x11_final_ladder_rint2", f"qft_step5_11x11_final_ladder_{variant_name}.csv")
     if os.path.exists(method_b_11_path):
-        data['Our Approach 11×11'] = pd.read_csv(method_b_11_path)
+        data['Our Approach 11x11'] = pd.read_csv(method_b_11_path)
 
-    # Our Approach 20×20
+    # Our Approach 20x20
     method_b_20_path = os.path.join(base_path, variant_name, "qft_step5_20x20_final_ladder_rint2", f"qft_step5_20x20_final_ladder_{variant_name}.csv")
     if os.path.exists(method_b_20_path):
-        data['Our Approach 20×20'] = pd.read_csv(method_b_20_path)
+        data['Our Approach 20x20'] = pd.read_csv(method_b_20_path)
 
-    # Our Approach 35×35
+    # Our Approach 35x35
     method_b_35_path = os.path.join(base_path, variant_name, "qft_step5_final_ladder_rint2", f"qft_step5_final_ladder_{variant_name}.csv")
     if os.path.exists(method_b_35_path):
-        data['Our Approach 35×35'] = pd.read_csv(method_b_35_path)
+        data['Our Approach 35x35'] = pd.read_csv(method_b_35_path)
 
     return data
 
@@ -73,12 +73,12 @@ def plot_feature(data_dict, feature, output_dir):
     
     # Define colors and markers for each configuration
     styles = {
-        'DasAtom 11×11': {'color': '#1f77b4', 'marker': 'o', 'linestyle': '-'},
-        'DasAtom 20×20': {'color': '#ff7f0e', 'marker': 's', 'linestyle': '-'},
-        'DasAtom 35×35': {'color': '#2ca02c', 'marker': '^', 'linestyle': '-'},
-        'Our Approach 11×11': {'color': '#d62728', 'marker': 'D', 'linestyle': '--'},
-        'Our Approach 20×20': {'color': '#9467bd', 'marker': 'v', 'linestyle': '--'},
-        'Our Approach 35×35': {'color': '#8c564b', 'marker': '<', 'linestyle': '--'},
+        'DasAtom 11x11': {'color': '#1f77b4', 'marker': 'o', 'linestyle': '-'},
+        'DasAtom 20x20': {'color': '#ff7f0e', 'marker': 's', 'linestyle': '-'},
+        'DasAtom 35x35': {'color': '#2ca02c', 'marker': '^', 'linestyle': '-'},
+        'Our Approach 11x11': {'color': '#d62728', 'marker': 'D', 'linestyle': '--'},
+        'Our Approach 20x20': {'color': '#9467bd', 'marker': 'v', 'linestyle': '--'},
+        'Our Approach 35x35': {'color': '#8c564b', 'marker': '<', 'linestyle': '--'},
     }
     
     # 1. Collect all unique QASM Files
@@ -171,16 +171,25 @@ def plot_feature(data_dict, feature, output_dir):
     print(f'Saved: {output_path}')
 
 def main():
-    variants = ["9_perimeter_staging", "10_asap_packager", "11_auto_tuning"]
-    for variant in variants:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--results-dir", default="results",
+                        help="Directory containing benchmark result CSVs (default: results)")
+    parser.add_argument("--plots-dir", default="plots",
+                        help="Directory to write generated PDF plots (default: plots)")
+    parser.add_argument("--variants", nargs="+",
+                        default=["9_perimeter_staging", "10_asap_packager", "11_auto_tuning"],
+                        help="Variant subdirectory names to process")
+    args = parser.parse_args()
+
+    for variant in args.variants:
         print(f"\n--- Loading QFT step5 data for variant: {variant} ---")
-        data = load_data(variant)
+        data = load_data(variant, args.results_dir)
 
         print(f"Loaded {len(data)} configurations:")
         for config_name, df in data.items():
             print(f"  {config_name}: {len(df)} circuits")
 
-        output_dir = os.path.join(r"D:\Quantum\Qiskit\plots", variant, "qft_grid_comparison_OPTIMIZED")
+        output_dir = os.path.join(args.plots_dir, variant, "qft_grid_comparison_OPTIMIZED")
         os.makedirs(output_dir, exist_ok=True)
 
         print(f"\nGenerating comparison plots for {variant}...")
@@ -188,5 +197,7 @@ def main():
             plot_feature(data, feature, output_dir)
 
         print(f"\nplots saved to: {output_dir}")
+
+
 if __name__ == "__main__":
     main()

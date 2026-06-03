@@ -1,18 +1,19 @@
 # compiler_core.py (UPGRADED: Intelligent Planner Version)
 
-import pandas as pd
-from qiskit.circuit import QuantumCircuit
-from qiskit.converters import circuit_to_dag
-from itertools import combinations
+import bisect
+import math
 import os
 import random
-import math
-import numpy as np
-import networkx as nx
-from scipy.optimize import linear_sum_assignment # <-- The key import for intelligent assignment
 from dataclasses import dataclass
 from enum import Enum
+from itertools import combinations
 from typing import Optional
+
+import networkx as nx
+import numpy as np
+from qiskit.circuit import QuantumCircuit
+from qiskit.converters import circuit_to_dag
+from scipy.optimize import linear_sum_assignment
 
 
 class AssignmentMode(str, Enum):
@@ -288,35 +289,45 @@ def _pick_idle_position(
 
     return min(available_positions, key=lambda p: euclid_dist(p, center_of_mass))
 
-# --- All helper functions (analyze_qasm_file, etc.) are unchanged ---
-# ... (These functions are standard and do not need modification) ...
+# Sparse schedule type: list of (timestamp_name, list_of_(q1,q2)_edges).
+# Replaces the previous all-pairs Pandas DataFrame; only the edges that actually
+# fire are stored, which makes the data structure tractable for thousands of qubits.
 def analyze_qasm_file(qasm_file_path: str):
+    """Returns (None, schedule, num_qubits).
+
+    schedule is a list of (timestamp_name, edges) where edges is the list of
+    (q_min, q_max) two-qubit-gate pairs firing at that DAG layer. The legacy
+    3-tuple shape is preserved so callers unpacking `(_, ts, n)` keep working;
+    the middle element is the schedule list instead of a Pandas DataFrame.
+    """
     try:
         circuit = QuantumCircuit.from_qasm_file(qasm_file_path)
-    except Exception as e: return None, None, 0
+    except Exception:
+        return None, None, 0
     num_qubits = circuit.num_qubits
-    if num_qubits < 2: return pd.DataFrame(), pd.DataFrame(), num_qubits
-    qubit_pairs = list(combinations(range(num_qubits), 2))
-    pair_strings = [f"({min(i, j)}, {max(i, j)})" for i, j in qubit_pairs]
-    time_series_columns = []
+    if num_qubits < 2:
+        return None, [], num_qubits
+
+    schedule = []
     dag = circuit_to_dag(circuit)
-    for time_step, layer in enumerate(list(dag.layers())):
+    for time_step, layer in enumerate(dag.layers()):
         op_nodes = layer['graph'].op_nodes()
-        if not op_nodes: continue
-        current_time_step_data = pd.Series('0', index=pair_strings, name=f"Time {time_step + 1}")
+        if not op_nodes:
+            continue
+        edges = []
         for op_node in op_nodes:
-            # Handle potential Qiskit version differences in qubit access
             try:
                 gate_qubits = [circuit.find_bit(q).index for q in op_node.qargs]
-            except:
+            except Exception:
                 gate_qubits = [q.index for q in op_node.qargs]
-
             if len(gate_qubits) > 1:
                 for q1, q2 in combinations(gate_qubits, 2):
-                    current_time_step_data.loc[f"({min(q1, q2)}, {max(q1, q2)})"] = 'C'
-        time_series_columns.append(current_time_step_data)
-    time_series_df = pd.concat(time_series_columns, axis=1) if time_series_columns else pd.DataFrame(index=pd.Index(pair_strings, name='Qubit Pair'))
-    return None, time_series_df, num_qubits
+                    edges.append((min(q1, q2), max(q1, q2)))
+        # Sort lexicographically so downstream sees pairs in the same order the
+        # legacy Pandas DataFrame did (its index was sorted (q_min, q_max)).
+        edges.sort()
+        schedule.append((f"Time {time_step + 1}", edges))
+    return None, schedule, num_qubits
 
 def euclid_dist(p1, p2): return math.sqrt((p1[0] - p2[0])**2 + (p1[1] - p2[1])**2)
 
@@ -347,40 +358,74 @@ def _positions_satisfy_pairs(positions, pairs, r_int, r_blk):
 
 def sample_max_parallel(R, C, r_int, r_blk, m=1000):
     """
-    Generates a single optimized layout using random sampling.
-    Returns the best configuration found.
+    Generates a single optimized layout using random sampling. Returns the
+    best (largest slot count) configuration found across m samples.
+
+    The blockade check is vectorized with NumPy: occupied positions are kept
+    in a pre-allocated array and each new candidate slot is rejected/accepted
+    based on a single broadcasted squared-distance compare against all
+    currently-occupied positions. Squared distances avoid the O(N) Python
+    `math.sqrt` calls that dominated the pre-vectorization profile.
     """
-    random.seed(42) # Ensure determinism
-    
+    random.seed(42)  # Ensure determinism
+
+    r_blk_sq = r_blk * r_blk
+    grid_capacity = R * C
     best_num, best_slots = 0, []
+
     for _ in range(m):
-        occupied_pos, current_slots = set(), []
+        occupied_set = set()
+        # Pre-allocated arrays for vectorized distance checks
+        occupied_arr = np.empty((grid_capacity, 2), dtype=np.float64)
+        n_occupied = 0
+        current_slots = []
+
         all_starts = [(r, c) for r in range(R) for c in range(C)]
         random.shuffle(all_starts)
+
         for p1 in all_starts:
-            if p1 in occupied_pos: continue
-            candidates_p2 = [p for p in get_neighbors(p1, R, C, r_int) if p not in occupied_pos]
-            if not candidates_p2: continue
+            if p1 in occupied_set:
+                continue
+            candidates_p2 = [p for p in get_neighbors(p1, R, C, r_int) if p not in occupied_set]
+            if not candidates_p2:
+                continue
             p2 = random.choice(candidates_p2)
-            if not any(euclid_dist(p, op) < r_blk for p in [p1,p2] for op in occupied_pos):
-                current_slots.append([p1, p2]); occupied_pos.add(p1); occupied_pos.add(p2)
-        if len(current_slots) > best_num: 
+
+            if n_occupied > 0:
+                occ_view = occupied_arr[:n_occupied]
+                # Squared distance from p1 to every occupied position
+                dx = occ_view[:, 0] - p1[0]
+                dy = occ_view[:, 1] - p1[1]
+                if np.any(dx * dx + dy * dy < r_blk_sq):
+                    continue
+                # Same check for p2
+                dx = occ_view[:, 0] - p2[0]
+                dy = occ_view[:, 1] - p2[1]
+                if np.any(dx * dx + dy * dy < r_blk_sq):
+                    continue
+
+            current_slots.append([p1, p2])
+            occupied_set.add(p1); occupied_set.add(p2)
+            occupied_arr[n_occupied] = p1; n_occupied += 1
+            occupied_arr[n_occupied] = p2; n_occupied += 1
+
+        if len(current_slots) > best_num:
             best_num, best_slots = len(current_slots), current_slots.copy()
-    
+
     return best_num, best_slots
 
-def find_busiest_timestamp(time_series_table):
-    c_counts = time_series_table[time_series_table == 'C'].count()
-    if c_counts.empty: return None, []
-    busiest_timestamp_name = c_counts.idxmax()
-    return busiest_timestamp_name, get_c_pairs_for_timestamp(time_series_table, busiest_timestamp_name)
+def find_busiest_pairs(schedule):
+    """Return the edge list of the timestep that has the most two-qubit gates.
+
+    Replaces the legacy find_busiest_timestamp which also returned a timestamp
+    name that no caller used.
+    """
+    if not schedule:
+        return []
+    return max((edges for _, edges in schedule), key=len, default=[])
 
 def create_initial_mapping(busiest_timestamp_pairs, physical_layout):
     return {pair: physical_layout[i] for i, pair in enumerate(busiest_timestamp_pairs) if i < len(physical_layout)}
-
-def get_c_pairs_for_timestamp(time_series_table, timestamp_name):
-    if timestamp_name not in time_series_table.columns: return []
-    return [tuple(map(int, i.strip('()').split(','))) for i, v in time_series_table[timestamp_name].items() if v == 'C']
 
 def is_slot_compatible(slot_A, slot_B, r_blk):
     """
@@ -415,62 +460,34 @@ def get_neighbors(pos, R, C, r_int=1):
                     neighbors.append((nr, nc))
     return neighbors
 
-def build_right_filled_table(time_series_table, num_qubits):
+def build_right_filled_table(schedule, num_qubits):
+    """Per-qubit future-partners view: {timestamp_name: {qubit: [(partner, distance)]}}.
+
+    `distance` is the number of timesteps from the current timestep to the
+    *next* timestep at which qubit and partner share a CZ gate (0 means "right
+    now"). Built directly from the sparse schedule -- iterates only the edges
+    that fire, never materializing the all-pairs cross product. For a
+    3-regular graph this is O(|E|*T) work instead of the previous O(n^2*T).
     """
-    Builds the Right-Filled Table that propagates future 'C' (Close) events backwards.
-    Returns: {timestamp: {(q1, q2): ('C', distance) or None}}
-    
-    The table tells each qubit pair:
-    - If they have a future gate at distance D: ('C', D)
-    - If no future interaction: None
-    """
-    qubit_pairs = list(time_series_table.index)
-    timestamps = list(time_series_table.columns)
-    
-    # Create right-filled table
-    filled_table = {}
-    
-    for pair_str in qubit_pairs:
-        # Parse pair string "(q1, q2)"
-        q1, q2 = tuple(map(int, pair_str.strip('()').split(',')))
-        
-        last_event = None  # ('C', original_position)
-        
-        # Iterate backwards
-        for i in range(len(timestamps) - 1, -1, -1):
-            ts = timestamps[i]
-            val = time_series_table.at[pair_str, ts]
-            
-            if val == 'C':
-                # Found a gate at this timestamp
-                last_event = (i, 'C')  # Store position and type
-                if ts not in filled_table:
-                    filled_table[ts] = {}
-                filled_table[ts][(q1, q2)] = ('C', 0)  # Distance 0 at the gate itself
-            elif val == '0' and last_event:
-                # Propagate the future event backwards
-                event_pos, event_type = last_event
-                distance = event_pos - i
-                if ts not in filled_table:
-                    filled_table[ts] = {}
-                filled_table[ts][(q1, q2)] = (event_type, distance)
-            else:
-                if ts not in filled_table:
-                    filled_table[ts] = {}
-                filled_table[ts][(q1, q2)] = None
-    
-    # Build per-qubit view: {timestamp: {qubit: [(partner, distance), ...]}}
-    qubit_view = {}
-    for ts in timestamps:
-        qubit_view[ts] = {q: [] for q in range(num_qubits)}
-        
-        if ts in filled_table:
-            for (q1, q2), info in filled_table[ts].items():
-                if info and info[0] == 'C':  # Only care about 'Close' events
-                    _, distance = info
-                    qubit_view[ts][q1].append((q2, distance))
-                    qubit_view[ts][q2].append((q1, distance))
-    
+    timestamp_names = [name for name, _ in schedule]
+
+    # For each pair that ever fires, collect the (chronologically sorted)
+    # timestep indices at which it fires.
+    pair_gate_times = {}
+    for ts_idx, (_, edges) in enumerate(schedule):
+        for q1, q2 in edges:
+            pair_gate_times.setdefault((q1, q2), []).append(ts_idx)
+
+    qubit_view = {name: {q: [] for q in range(num_qubits)} for name in timestamp_names}
+
+    for (q1, q2), gate_times in pair_gate_times.items():
+        for ts_idx, name in enumerate(timestamp_names):
+            i = bisect.bisect_left(gate_times, ts_idx)
+            if i < len(gate_times):
+                distance = gate_times[i] - ts_idx
+                qubit_view[name][q1].append((q2, distance))
+                qubit_view[name][q2].append((q1, distance))
+
     return qubit_view
 
 def generate_safe_shuttle_instructions(current_positions, target_positions, R, C):
@@ -605,7 +622,7 @@ class GridCapacityError(Exception):
 
 # --- THIS IS THE FULLY UPGRADED, STATE-OF-THE-ART COMPILER LOGIC ---
 def generate_hardware_instructions(
-    time_series_table,
+    schedule,
     canonical_mapping,
     busiest_pairs,
     num_qubits,
@@ -621,26 +638,29 @@ def generate_hardware_instructions(
     - Tries to keep adjacent pairs in place if blockade-compatible
     - Falls back to static layout for pairs that need movement
     - Has full-revert fallback if dynamic slots block the grid
+
+    `schedule` is a list of (timestamp_name, edges) produced by
+    analyze_qasm_file -- each entry is one DAG layer with its list of
+    two-qubit (q_min, q_max) pairs.
     """
     hardware_instructions = []
     current_qubit_positions = {}
     is_first_placement = True
-    
+
     options = options or CompilerOptions()
     rng = random.Random(options.random_seed)
 
     # Pre-compute right-filled table for smart idle parking (only if enabled)
     right_filled_table = None
     if options.idle_parking_mode == IdleParkingMode.RFT_GREEDY or options.enable_rft_hungarian_bias:
-        right_filled_table = build_right_filled_table(time_series_table, num_qubits)
+        right_filled_table = build_right_filled_table(schedule, num_qubits)
 
-    timestamp_columns = list(time_series_table.columns)
+    timestamp_columns = [ts for ts, _ in schedule]
+    ts_to_pairs = {ts: pairs for ts, pairs in schedule}
     skip_timestamps = set()
-    for timestamp_name in timestamp_columns:
+    for timestamp_name, original_active_pairs in schedule:
         if timestamp_name in skip_timestamps:
             continue
-        original_active_pairs = get_c_pairs_for_timestamp(time_series_table, timestamp_name)
-
         # Get right-filled info for this timestamp
         current_future_partners = right_filled_table.get(timestamp_name, {}) if right_filled_table else {}
 
@@ -862,11 +882,13 @@ def generate_hardware_instructions(
                         # For random, we just pick random order
                         active_qubit_targets[q1], active_qubit_targets[q2] = tuple(s1), tuple(s2) # (Assume s1,s2 format ok)
                 else:
-                    # Hungarian
-                    # Build cost matrix
-                    cost_matrix = np.zeros((len(movers), len(candidate_slots)))
-                    
-                    # Helper for rft bias
+                    # Hungarian — vectorized cost matrix construction.
+                    # Per (mover i, slot j):
+                    #   cost_A = ||p1_i - s1_j|| + ||p2_i - s2_j||  (orientation A)
+                    #   cost_B = ||p1_i - s2_j|| + ||p2_i - s1_j||  (orientation B, swapped)
+                    #   cost[i,j] = min(cost_A, cost_B)
+                    # With RFT bias, future-partner distance terms are added per orientation.
+
                     def _future_anchor(q: int):
                         if not options.enable_rft_hungarian_bias or options.rft_hungarian_bias_weight <= 0: return None, 0.0
                         partners = current_future_partners.get(q, [])
@@ -877,28 +899,46 @@ def generate_hardware_instructions(
                         if partner_pos is None: return None, 0.0
                         return partner_pos, (1.0 / (time_dist + 1))
 
-                    for i_m, (q1, q2) in enumerate(movers):
-                        curr_p1 = current_qubit_positions.get(q1, (R/2, C/2))
-                        curr_p2 = current_qubit_positions.get(q2, (R/2, C/2))
-                        anchor_1, w1 = _future_anchor(q1)
-                        anchor_2, w2 = _future_anchor(q2)
-                        
-                        for j_s, phys_slot in enumerate(candidate_slots):
-                            s1, s2 = phys_slot
-                            cost_A = euclid_dist(curr_p1, s1) + euclid_dist(curr_p2, s2)
-                            cost_B = euclid_dist(curr_p1, s2) + euclid_dist(curr_p2, s1)
-                            
-                            if options.enable_rft_hungarian_bias and options.rft_hungarian_bias_weight > 0:
-                                future_A = 0.0
-                                if anchor_1: future_A += euclid_dist(s1, anchor_1) * w1
-                                if anchor_2: future_A += euclid_dist(s2, anchor_2) * w2
-                                future_B = 0.0
-                                if anchor_1: future_B += euclid_dist(s2, anchor_1) * w1
-                                if anchor_2: future_B += euclid_dist(s1, anchor_2) * w2
-                                cost_matrix[i_m, j_s] = min(cost_A + options.rft_hungarian_bias_weight * future_A, 
-                                                            cost_B + options.rft_hungarian_bias_weight * future_B)
-                            else:
-                                cost_matrix[i_m, j_s] = min(cost_A, cost_B)
+                    fallback_pos = (R / 2, C / 2)
+                    P1 = np.array([current_qubit_positions.get(q1, fallback_pos) for q1, _ in movers], dtype=float)
+                    P2 = np.array([current_qubit_positions.get(q2, fallback_pos) for _, q2 in movers], dtype=float)
+                    S1 = np.array([s[0] for s in candidate_slots], dtype=float)
+                    S2 = np.array([s[1] for s in candidate_slots], dtype=float)
+
+                    def _pairwise_dist(A, B):
+                        diff = A[:, None, :] - B[None, :, :]
+                        return np.sqrt(np.einsum('ijk,ijk->ij', diff, diff))
+
+                    cost_A = _pairwise_dist(P1, S1) + _pairwise_dist(P2, S2)
+                    cost_B = _pairwise_dist(P1, S2) + _pairwise_dist(P2, S1)
+
+                    if options.enable_rft_hungarian_bias and options.rft_hungarian_bias_weight > 0:
+                        # Per-mover anchors (zeros + W=0 means "no contribution")
+                        M = len(movers)
+                        A1 = np.zeros((M, 2), dtype=float)
+                        A2 = np.zeros((M, 2), dtype=float)
+                        W1 = np.zeros(M, dtype=float)
+                        W2 = np.zeros(M, dtype=float)
+                        for i_m, (q1, q2) in enumerate(movers):
+                            anc1, w1 = _future_anchor(q1)
+                            anc2, w2 = _future_anchor(q2)
+                            if anc1 is not None:
+                                A1[i_m] = anc1; W1[i_m] = w1
+                            if anc2 is not None:
+                                A2[i_m] = anc2; W2[i_m] = w2
+
+                        # Distance from each slot's s_k to per-mover anchor
+                        d_s1_a1 = _pairwise_dist(A1, S1)
+                        d_s2_a2 = _pairwise_dist(A2, S2)
+                        d_s2_a1 = _pairwise_dist(A1, S2)
+                        d_s1_a2 = _pairwise_dist(A2, S1)
+
+                        future_A = d_s1_a1 * W1[:, None] + d_s2_a2 * W2[:, None]
+                        future_B = d_s2_a1 * W1[:, None] + d_s1_a2 * W2[:, None]
+                        cost_A = cost_A + options.rft_hungarian_bias_weight * future_A
+                        cost_B = cost_B + options.rft_hungarian_bias_weight * future_B
+
+                    cost_matrix = np.minimum(cost_A, cost_B)
 
                     row_ind, col_ind = linear_sum_assignment(cost_matrix)
                     for r, c in zip(row_ind, col_ind):
@@ -1051,7 +1091,7 @@ def generate_hardware_instructions(
                     nxt_ts = timestamp_columns[nxt_idx]
                     if nxt_ts in skip_timestamps:
                         continue
-                    nxt_pairs = get_c_pairs_for_timestamp(time_series_table, nxt_ts)
+                    nxt_pairs = ts_to_pairs.get(nxt_ts, [])
                     if not nxt_pairs:
                         # absorb empty timesteps for free
                         skip_timestamps.add(nxt_ts)

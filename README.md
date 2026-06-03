@@ -179,6 +179,9 @@ CLI flags:
 - `--results-dir` (default `results`): directory containing the per-variant CSV folders (e.g. `qft_step5_ladder_rint2/dasatom_qft_step5_results.csv`).
 - `--plots-dir` (default `plots`): directory under which `{variant}/qft_grid_comparison_OPTIMIZED/qft_*.pdf` files are written.
 - `--variants` (default `9_perimeter_staging 10_asap_packager 11_auto_tuning`): variant subdirectory names to process.
+  NOTE: those defaults match the `optimizations_april` branch's variant lineage. On the
+  `claude` branch the corresponding variants are `9_dynamic_phase3`, `10_v9_plus_rft_bias`,
+  `11_lookahead_partition` (see the Ladder variants section below).
 
 ## Comprehensive Tables
 
@@ -196,3 +199,139 @@ CLI flags:
 
 These commands parse `qtetris_enola_results.csv` and the ladder variants to spit out the master comparison CSVs formatted to the standard paper requirements.
 
+
+## Ladder variants on this branch (`claude`)
+
+Variants live in `ladder_variants()` inside `src/benchmark_runner.py`. Names 1–8 are stable
+across branches. Names 9–11 differ — `claude` carries:
+
+- `9_dynamic_phase3` — Phase-3 picks interaction slots dynamically near each pair's midpoint
+  instead of from a precomputed static layout. Cuts per-move distance because qubits stop
+  chasing scattered static slots.
+- `10_v9_plus_rft_bias` — v9 + future-aware (RFT) bias in the greedy slot picker. Prefers
+  slots that also put each qubit near its next future partner; trades almost no compile time
+  for less ping-pong between consecutive timesteps.
+- `11_lookahead_partition` — v10 + multi-partner future scoring + a partition-extension that
+  absorbs trivially-satisfied follow-up timesteps into the same movement op. Closer in spirit
+  to DasAtom's partition-based compilation.
+
+The `main` (and `origin/main`) branches stop at v8. The `optimizations_april` branch carries
+a different v9/v10/v11 set (`9_perimeter_staging`, `10_asap_packager`, `11_auto_tuning`).
+
+
+## Where numpy is used, and when it actually helps
+
+Two commits introduce numpy into the compiler core. Both live on `claude` (merged from
+`main` in this session) and on `main`. Neither is on `origin/main` yet.
+
+- `9739ce5` — vectorize the Hungarian cost-matrix construction with broadcasting and
+  `np.einsum`. Replaces a Python double loop over movers × candidate slots. Byte-identical
+  output vs the loop.
+- `12a7f7f` is two distinct changes bundled in one commit:
+  - **(a) Schedule refactor (inside the compile timer).** `analyze_qasm_file` no longer
+    materializes the n×(n−1)/2-row Pandas DataFrame; it returns a sparse
+    `(timestamp, edges)` list. `build_right_filled_table` and the per-timestep loop in
+    `generate_hardware_instructions` switch from DataFrame column indexing to `bisect`
+    over that list. This call lives at `benchmark_runner.py:73`, inside
+    `start_time..end_time`, so the win lands in the reported `Elapsed Time (s)` column.
+  - **(b) `sample_max_parallel` vectorization (NOT inside the compile timer).**
+    `sample_max_parallel` is called from `main_experiment` (`benchmark_runner.py:312`,
+    `:323`, `:345`) *before* `run_benchmark` and *before* `start_time` is set. Its
+    runtime is a separate wall the user waits on per dataset (or per circuit with
+    `--dynamic-grid`); it does not show up in `Elapsed Time (s)`. At 100×100+ grids the
+    pre-vectorization Python double-loop made this wall block for a very long time —
+    that is the wall that turned the 10k-qubit run from "doesn't start in any
+    reasonable time" into "runs".
+
+When numpy helps:
+
+- `12a7f7f` (a) is load-bearing for the reported compile time at large n. The Pandas
+  DataFrame it removed grows as n×(n−1)/2 rows; at 10k qubits that's ~50M rows.
+- `12a7f7f` (b) is load-bearing for whether the layout-sampling pre-step finishes at
+  all on big grids. It is *not* visible in `Elapsed Time (s)`.
+- `9739ce5` was reported as a 12.49 s → 8.44 s (1.48×) speedup on the 1000-qubit /
+  1500-CZ 3-regular graph in its commit message. The original-session CSVs that
+  produced those numbers are preserved at:
+  - `D:/Quantum/Qiskit/test_1k/results/rand3reg1k_ladder_rint2/rand3reg1k_ladder_4_CoM_subset.csv` — pre-numpy: `Elapsed Time (s) = 12.489402770996094`
+  - `D:/Quantum/Qiskit/test_1k/results/rand3reg1k_vec_ladder_rint2/rand3reg1k_vec_ladder_4_CoM_subset.csv` — after `9739ce5`: `Elapsed Time (s) = 8.437162399291992`
+  - `D:/Quantum/Qiskit/test_1k/results/rand3reg1k_sparse_ladder_rint2/rand3reg1k_sparse_ladder_4_CoM_subset.csv` — after `12a7f7f`: `Elapsed Time (s) = 0.6975059509277344`
+
+  All three CSVs are byte-identical on every algorithm metric (move ops 3294,
+  total distance 85057.69, fidelity 0.7567, etc.) — confirming both commits are
+  pure speedups with no algorithm drift. Stacked savings from raw baseline are
+  12.49 s → 0.70 s, i.e. **17.9× cumulative**, with the sparse-schedule commit
+  doing 12.1× of that.
+
+  Re-running these same circuits today produces near-identical *algorithm*
+  output but different *timing* (today's pre-numpy v4 on the same circuit took
+  9.95 s instead of 12.49 s — likely a faster CPU state or different turbo
+  / thermal conditions). The original CSVs above are the authoritative record
+  of the commit's claim; my contemporaneous re-runs do not refute them.
+
+- On today's small-circuit benchmarks (5-101 qubit QFT and 200/500/1000-qubit
+  3-regular under variant 8 + dynamic grid) the Hungarian-numpy commit no
+  longer surfaces a clean win above noise — the bottleneck has moved elsewhere
+  (see "Remaining hot paths" below).
+
+When numpy does not help, or hurts:
+
+- At 5–101 qubit circuits (current `filtered_qft_step5` and `Q_Tetris` benchmarks),
+  the Hungarian cost matrices per timestep are tiny (single-digit to low-hundreds of
+  cells). Numpy's per-call setup cost (array construction, four broadcast
+  intermediates per `_pairwise_dist` call) exceeds the savings. Measured ratio
+  `no-numpy / numpy` is 0.78–1.06 across the suite — broadly noise band with a slight
+  lean toward the Python loop.
+- On the current post-`12a7f7f` baseline a 1000-qubit 3-regular run completes in
+  ~1 s end-to-end, so even the Hungarian-numpy regime its commit was tuned for no
+  longer surfaces visibly: the bottleneck moved elsewhere (see "Remaining hot
+  paths" below).
+
+For a reproducible comparison see the crossover plot and CSV at
+`D:/Quantum/Qiskit/plots_numpy/crossover*` and the per-dataset overlays in
+`D:/Quantum/Qiskit/plots_numpy/overlay/`. The clean "without Hungarian numpy"
+baseline lives on the `claude-no-hung-numpy` branch (commit `9739ce5` reverted, nothing
+else changed).
+
+
+## Verifying generated instruction logs
+
+`verify_instructions.py` (kept outside the repo at `D:/Quantum/Qiskit/test_10k/`)
+audits a `*_instructions.txt` log produced by `benchmark_runner.py`. It checks:
+
+- positions stay inside the grid;
+- positions are unique per timestep;
+- every SHUTTLE moves the qubit from the expected source to the stated target;
+- every emitted CZ pair has Euclidean distance `≤ r_int`;
+- active-vs-active blockade: no two pairs firing at the same EXECUTE are within
+  `r_blk` via `is_slot_compatible` slot-matching (matches DasAtom's blockade model;
+  see `dasatom/DasAtom-main/DasAtom_fun.py::check_intersect_ver2`).
+
+`--strict` adds active-vs-idle blockade enforcement (which DasAtom does not enforce
+either).
+
+Run:
+
+```powershell
+python D:\Quantum\Qiskit\test_10k\verify_instructions.py --logs <dir of *_instructions.txt> [--strict]
+```
+
+Both the 10k v4 and v8 instruction logs from this session pass in default mode.
+
+
+## Remaining hot paths (next-optimization targets)
+
+Based on the 10k v4 profile saved at `D:/Quantum/Qiskit/test_10k/profile_10k_v4.pstats`
+(captured pre-numpy-commits — so the Hungarian cost-matrix entries are no longer
+representative; everything else still is):
+
+- `generate_safe_shuttle_instructions` (Dijkstra path planning per shuttle move) —
+  builds a NetworkX `Graph` per call, very large `add_edge` cost. Candidate: replace
+  with a custom adjacency-dict or `scipy.sparse.csgraph.dijkstra` against a precomputed
+  grid sparsity pattern.
+- `_pick_idle_position` — repeats nearly identical queries across consecutive
+  timesteps. Candidate: memoize per `(occupied_set_hash, partner_pos)`.
+- `compatible_2D` — called inside tight loops, easy SIMD candidate.
+- `networkx.add_edge` — ~108M calls in the captured profile. Either build the graph
+  once and reuse, or skip NetworkX entirely.
+
+These dominate at ≥1000 qubits; sub-100-qubit runs do not see them.

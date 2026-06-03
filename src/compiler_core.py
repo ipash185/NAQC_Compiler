@@ -882,13 +882,11 @@ def generate_hardware_instructions(
                         # For random, we just pick random order
                         active_qubit_targets[q1], active_qubit_targets[q2] = tuple(s1), tuple(s2) # (Assume s1,s2 format ok)
                 else:
-                    # Hungarian — vectorized cost matrix construction.
-                    # Per (mover i, slot j):
-                    #   cost_A = ||p1_i - s1_j|| + ||p2_i - s2_j||  (orientation A)
-                    #   cost_B = ||p1_i - s2_j|| + ||p2_i - s1_j||  (orientation B, swapped)
-                    #   cost[i,j] = min(cost_A, cost_B)
-                    # With RFT bias, future-partner distance terms are added per orientation.
-
+                    # Hungarian
+                    # Build cost matrix
+                    cost_matrix = np.zeros((len(movers), len(candidate_slots)))
+                    
+                    # Helper for rft bias
                     def _future_anchor(q: int):
                         if not options.enable_rft_hungarian_bias or options.rft_hungarian_bias_weight <= 0: return None, 0.0
                         partners = current_future_partners.get(q, [])
@@ -899,46 +897,28 @@ def generate_hardware_instructions(
                         if partner_pos is None: return None, 0.0
                         return partner_pos, (1.0 / (time_dist + 1))
 
-                    fallback_pos = (R / 2, C / 2)
-                    P1 = np.array([current_qubit_positions.get(q1, fallback_pos) for q1, _ in movers], dtype=float)
-                    P2 = np.array([current_qubit_positions.get(q2, fallback_pos) for _, q2 in movers], dtype=float)
-                    S1 = np.array([s[0] for s in candidate_slots], dtype=float)
-                    S2 = np.array([s[1] for s in candidate_slots], dtype=float)
-
-                    def _pairwise_dist(A, B):
-                        diff = A[:, None, :] - B[None, :, :]
-                        return np.sqrt(np.einsum('ijk,ijk->ij', diff, diff))
-
-                    cost_A = _pairwise_dist(P1, S1) + _pairwise_dist(P2, S2)
-                    cost_B = _pairwise_dist(P1, S2) + _pairwise_dist(P2, S1)
-
-                    if options.enable_rft_hungarian_bias and options.rft_hungarian_bias_weight > 0:
-                        # Per-mover anchors (zeros + W=0 means "no contribution")
-                        M = len(movers)
-                        A1 = np.zeros((M, 2), dtype=float)
-                        A2 = np.zeros((M, 2), dtype=float)
-                        W1 = np.zeros(M, dtype=float)
-                        W2 = np.zeros(M, dtype=float)
-                        for i_m, (q1, q2) in enumerate(movers):
-                            anc1, w1 = _future_anchor(q1)
-                            anc2, w2 = _future_anchor(q2)
-                            if anc1 is not None:
-                                A1[i_m] = anc1; W1[i_m] = w1
-                            if anc2 is not None:
-                                A2[i_m] = anc2; W2[i_m] = w2
-
-                        # Distance from each slot's s_k to per-mover anchor
-                        d_s1_a1 = _pairwise_dist(A1, S1)
-                        d_s2_a2 = _pairwise_dist(A2, S2)
-                        d_s2_a1 = _pairwise_dist(A1, S2)
-                        d_s1_a2 = _pairwise_dist(A2, S1)
-
-                        future_A = d_s1_a1 * W1[:, None] + d_s2_a2 * W2[:, None]
-                        future_B = d_s2_a1 * W1[:, None] + d_s1_a2 * W2[:, None]
-                        cost_A = cost_A + options.rft_hungarian_bias_weight * future_A
-                        cost_B = cost_B + options.rft_hungarian_bias_weight * future_B
-
-                    cost_matrix = np.minimum(cost_A, cost_B)
+                    for i_m, (q1, q2) in enumerate(movers):
+                        curr_p1 = current_qubit_positions.get(q1, (R/2, C/2))
+                        curr_p2 = current_qubit_positions.get(q2, (R/2, C/2))
+                        anchor_1, w1 = _future_anchor(q1)
+                        anchor_2, w2 = _future_anchor(q2)
+                        
+                        for j_s, phys_slot in enumerate(candidate_slots):
+                            s1, s2 = phys_slot
+                            cost_A = euclid_dist(curr_p1, s1) + euclid_dist(curr_p2, s2)
+                            cost_B = euclid_dist(curr_p1, s2) + euclid_dist(curr_p2, s1)
+                            
+                            if options.enable_rft_hungarian_bias and options.rft_hungarian_bias_weight > 0:
+                                future_A = 0.0
+                                if anchor_1: future_A += euclid_dist(s1, anchor_1) * w1
+                                if anchor_2: future_A += euclid_dist(s2, anchor_2) * w2
+                                future_B = 0.0
+                                if anchor_1: future_B += euclid_dist(s2, anchor_1) * w1
+                                if anchor_2: future_B += euclid_dist(s1, anchor_2) * w2
+                                cost_matrix[i_m, j_s] = min(cost_A + options.rft_hungarian_bias_weight * future_A, 
+                                                            cost_B + options.rft_hungarian_bias_weight * future_B)
+                            else:
+                                cost_matrix[i_m, j_s] = min(cost_A, cost_B)
 
                     row_ind, col_ind = linear_sum_assignment(cost_matrix)
                     for r, c in zip(row_ind, col_ind):

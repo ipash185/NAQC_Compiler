@@ -4,3 +4,5 @@ pandas
 scipy
 matplotlib
 plotly
+networkx
+openpyxl
